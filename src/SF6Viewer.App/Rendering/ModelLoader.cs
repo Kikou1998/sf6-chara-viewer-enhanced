@@ -14,7 +14,7 @@ namespace SF6Viewer.App.Rendering;
 /// <param name="SoftAlpha">Hair: transparency is used as coverage (soft edges) instead of a hard cutoff</param>
 public sealed record CpuMaterial(string Name, string? AlbedoKey, string? NormalKey, string? AtosKey, bool TwoSided, bool AlphaTest, float AlphaRef,
     bool Hidden = false, string? CmaskKey = null, string? Cmask2Key = null, Vector4[]? Tint = null, bool WholeTint = false, bool SoftAlpha = false,
-    SurfaceKind Surface = SurfaceKind.Opaque, float Metallic = 0, bool Skin = false, float RoughnessMul = 1, bool Eye = false, Vector3? BaseColor = null, float SpecMul = 1);
+    SurfaceKind Surface = SurfaceKind.Opaque, float Metallic = 0, bool Skin = false, float RoughnessMul = 1, bool Eye = false, Vector3? BaseColor = null, float SpecMul = 1, bool CmaskUv1 = false, bool TintLayers = false);
 
 /// <summary>Sheer = see-through cloth (ATOS red is opacity); Glass = mostly clear and glossy.</summary>
 public enum SurfaceKind { Opaque = 0, Sheer = 1, Glass = 2 }
@@ -258,7 +258,9 @@ public static class ModelLoader
                     mats.Add(new CpuMaterial(matName, Key(AlbedoTypes), Key(NormalTypes), Key(AtosTypes), m.TwoSided, m.AlphaTest, alphaRef, hidden,
                         cmask, cmask2, tint, wholeTint, SoftAlpha: m.ShaderPath.Contains("Hair", StringComparison.OrdinalIgnoreCase),
                         Surface: surface, Metallic: metallic, Skin: Has("Character_Body") || Has("Character_Face"),
-                        RoughnessMul: SkinRoughness(m), Eye: Has("Character_Eye"), BaseColor: BaseColorOf(m), SpecMul: HairSpecular(m)));
+                        RoughnessMul: SkinRoughness(m), Eye: Has("Character_Eye"), BaseColor: BaseColorOf(m), SpecMul: HairSpecular(m),
+                        CmaskUv1: m.Properties.TryGetValue("CustomizeColor_UseSecondaryUV", out var su) && su.Length > 0 && su[0] > 0.5f,
+                        TintLayers: m.Properties.TryGetValue("CustomizeColor_BlendSwitch", out var bs) && bs.Length > 0 && bs[0] < 0.5f));
                 }
 
                 // Physics: "<mesh name>_chain.chain.52" next to the mesh, or one folder up

@@ -356,14 +356,51 @@ public sealed class ViewerApp : IDisposable
             { Scroll("t", DrawTools); ImGui.EndTabItem(); }
             ImGui.EndTabBar();
         }
+        // Desktop pet: a big card always at the bottom of the panel
+        ImGui.SetCursorPosY(ImGui.GetWindowHeight() - ImGui.GetStyle().WindowPadding.Y - PetCardHeight);
+        DrawPetCard();
         ImGui.End();
 
         DrawViewportOverlay(panelW);
     }
 
+    private const float PetCardHeight = 80;
+
+    private void DrawPetCard()
+    {
+        var pos = ImGui.GetCursorScreenPos();
+        var size = new Vector2(ImGui.GetContentRegionAvail().X, PetCardHeight);
+        bool enabled = _vfs is not null && _model.Parts.Count > 0 && _loading is null;
+        bool clicked = ImGui.InvisibleButton("##petcard", size) && enabled;
+        bool hover = ImGui.IsItemHovered() && enabled, active = ImGui.IsItemActive() && enabled;
+        if (hover) ImGui.SetMouseCursor(ImGuiMouseCursor.Hand);
+        Theme.HelpTip(Loc.T("Put this character on the desktop (transparent, always on top).\nDrag to move, click to attack, double-click to taunt,\nwheel to resize, right-click for the menu."));
+
+        var dl = ImGui.GetWindowDrawList();
+        var bg = !enabled ? new Vector4(0.2f, 0.21f, 0.24f, 1f) : active ? Theme.Pet * new Vector4(0.85f, 0.85f, 0.85f, 1f)
+                 : hover ? Theme.PetHover : Theme.Pet;
+        dl.AddRectFilled(pos, pos + size, ImGui.GetColorU32(bg), 12);
+        // Soft highlight on the upper half
+        dl.AddRectFilled(pos, pos + new Vector2(size.X, size.Y * 0.5f), ImGui.GetColorU32(new Vector4(1, 1, 1, 0.07f)), 12, ImDrawFlags.RoundCornersTop);
+
+        var text = new Vector4(1, 1, 1, enabled ? 1f : 0.45f);
+        ImGui.PushFont(Theme.Title);
+        dl.AddText(pos + new Vector2(20, 13), ImGui.GetColorU32(text), Loc.T("Desktop pet"));
+        ImGui.PopFont();
+        string sub = Loc.F("Put {0} on your desktop", Loc.Fighter(_settings.LastCharacter));
+        dl.AddText(pos + new Vector2(20, 47), ImGui.GetColorU32(text with { W = text.W * 0.8f }), sub);
+
+        // Play badge on the right
+        var c = pos + new Vector2(size.X - 42, size.Y / 2);
+        dl.AddCircleFilled(c, 24, ImGui.GetColorU32(new Vector4(1, 1, 1, enabled ? 0.95f : 0.3f)), 32);
+        dl.AddTriangleFilled(c + new Vector2(-7, -11), c + new Vector2(-7, 11), c + new Vector2(12, 0), ImGui.GetColorU32(bg));
+
+        if (clicked) LaunchPet();
+    }
+
     private static void Scroll(string id, Action body)
     {
-        ImGui.BeginChild("scroll" + id, Vector2.Zero, ImGuiChildFlags.None, ImGuiWindowFlags.None);
+        ImGui.BeginChild("scroll" + id, new Vector2(0, -(PetCardHeight + ImGui.GetStyle().ItemSpacing.Y)), ImGuiChildFlags.None, ImGuiWindowFlags.None);
         ImGui.PushStyleColor(ImGuiCol.ChildBg, new Vector4(0.12f, 0.125f, 0.145f, 1f));
         body();
         ImGui.PopStyleColor();
@@ -394,14 +431,8 @@ public sealed class ViewerApp : IDisposable
         }
         Theme.HelpTip(Loc.T("Language"));
 
-        float w = ImGui.GetContentRegionAvail().X, sp = ImGui.GetStyle().ItemSpacing.X, half = (w - sp) / 2;
-        if (Theme.PrimaryButton((_loading is null ? Loc.T("Reload") + "  (F5)" : Loc.T("Loading...")) + "##reload", new Vector2(half, 38))) Reload();
+        if (Theme.PrimaryButton((_loading is null ? Loc.T("Reload") + "  (F5)" : Loc.T("Loading...")) + "##reload", new Vector2(-1, 38))) Reload();
         Theme.HelpTip(Loc.T("Re-read changed files (F5). Use it after installing or changing a mod."));
-        ImGui.SameLine();
-        ImGui.BeginDisabled(_vfs is null || _model.Parts.Count == 0);
-        if (ImGui.Button(Loc.T("Desktop pet") + "##pet", new Vector2(half, 38))) LaunchPet();
-        ImGui.EndDisabled();
-        Theme.HelpTip(Loc.T("Put this character on the desktop (transparent, always on top).\nDrag to move, click to attack, double-click to taunt,\nwheel to resize, right-click for the menu."));
 
         ImGui.PushStyleColor(ImGuiCol.Text, Theme.TextDim);
         ImGui.TextWrapped(_loading is null ? _status : $"{Loc.T("Loading...")} {_loadTimer.Elapsed.TotalSeconds:F1}s");

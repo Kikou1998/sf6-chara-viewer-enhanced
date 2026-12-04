@@ -41,7 +41,7 @@ public static class Loc
         [17] = ("Marisa", "瑪麗莎"), [18] = ("Guile", "古烈"), [19] = ("Ed", "艾德"), [20] = ("E. Honda", "本田"),
         [21] = ("Jamie", "杰米"), [22] = ("Akuma", "豪鬼"), [25] = ("Sagat", "沙加特"), [26] = ("M. Bison", "維加"),
         [27] = ("Terry", "泰瑞"), [28] = ("Mai", "不知火舞"), [29] = ("Elena", "伊蓮娜"), [30] = ("C. Viper", "C.薇琵"),
-        [31] = ("Alex", "亞歷克斯"), [32] = ("Ingrid", "英格麗"),
+        [31] = ("Alex", "亞歷克斯"), [32] = ("Ingrid", "英格麗"), [33] = ("Yasmine", "Yasmine"), [34] = ("Arjun", "Arjun"),
     };
 
     private static readonly Dictionary<string, string> Table = new()
@@ -51,6 +51,7 @@ public static class Loc
         ["Reload"] = "重新載入",
         ["Loading..."] = "載入中…",
         ["Desktop pet"] = "桌寵模式",
+        ["Put {0} on your desktop"] = "把{0}放到桌面上",
         ["Put this character on the desktop (transparent, always on top).\nDrag to move, click to attack, double-click to taunt,\nwheel to resize, right-click for the menu."] =
             "把目前的角色放到桌面上（透明背景、永遠在最上層）。\n拖曳移動、點一下攻擊、點兩下挑釁，\n滾輪調大小、右鍵打開選單。",
         ["Re-read changed files (F5). Use it after installing or changing a mod."] = "重新讀取有變動的檔案（F5）。裝好或改了模組之後按一下。",

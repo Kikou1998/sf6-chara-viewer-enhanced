@@ -29,12 +29,12 @@ public enum ViewMode { Lit = 0, Albedo = 1, Normals = 2, Uv = 3 }
 /// <summary>Draws the loaded model. Textures are cached by key (location + timestamp), so a reload only re-uploads changed textures.</summary>
 public sealed unsafe class ModelRenderer : IDisposable
 {
-    private const int FloatsPerVertex = 24; // pos3 nrm3 tan4 uv2 boneIdx6 boneWeight6
+    private const int FloatsPerVertex = 26; // pos3 nrm3 tan4 uv2 boneIdx6 boneWeight6 uv1(2)
 
     private readonly GL _gl;
     private readonly uint _prog;
     private readonly int _uVp, _uLightDir, _uAmbient, _uCamPos, _uAlphaTest, _uAlphaRef, _uUseNormalMap, _uMode, _uHasAlbedo;
-    private readonly int _uTint, _uHasTint, _uWholeTint, _uSoftAlpha, _uSkinned, _uSurface, _uMetal, _uSpecular, _uRoughScale, _uSkin, _uRoughMul, _uEye, _uSkinBump, _uBaseColor, _uSpecMul;
+    private readonly int _uTint, _uHasTint, _uWholeTint, _uSoftAlpha, _uSkinned, _uSurface, _uMetal, _uSpecular, _uRoughScale, _uSkin, _uRoughMul, _uEye, _uSkinBump, _uBaseColor, _uSpecMul, _uCmaskUv1, _uTintLayers;
     private readonly int _uShadows, _uHdr, _uShadowPass, _uLightVP;
     private uint _shadowFbo, _shadowTex;
     private int _shadowSize;
@@ -65,10 +65,11 @@ public sealed unsafe class ModelRenderer : IDisposable
             layout(location=5) in vec3 aIdx1;
             layout(location=6) in vec3 aW0;
             layout(location=7) in vec3 aW1;
+            layout(location=8) in vec2 aUv1;   // second UV set (some color masks are laid out on it)
             uniform mat4 uVP;
             uniform bool uSkinned;
             uniform sampler2D uPalette;   // 4 texels (rows) per bone matrix
-            out vec3 vPos; out vec3 vNrm; out vec4 vTan; out vec2 vUv;
+            out vec3 vPos; out vec3 vNrm; out vec4 vTan; out vec2 vUv; out vec2 vUv1;
             mat4 boneMatrix(float i) {
                 int x = int(i) * 4;
                 return mat4(texelFetch(uPalette, ivec2(x, 0), 0), texelFetch(uPalette, ivec2(x + 1, 0), 0),
@@ -86,15 +87,17 @@ public sealed unsafe class ModelRenderer : IDisposable
                         tan = mat3(m) * aTan.xyz;
                     }
                 }
-                vPos = pos; vNrm = nrm; vTan = vec4(tan, aTan.w); vUv = aUv;
+                vPos = pos; vNrm = nrm; vTan = vec4(tan, aTan.w); vUv = aUv; vUv1 = aUv1;
                 gl_Position = uVP * vec4(pos, 1.0);
             }
             """, """
             #version 330 core
-            in vec3 vPos; in vec3 vNrm; in vec4 vTan; in vec2 vUv;
+            in vec3 vPos; in vec3 vNrm; in vec4 vTan; in vec2 vUv; in vec2 vUv1;
             uniform sampler2D uAlbedo, uNormal, uAtos, uCmask, uCmask2;
             uniform vec4 uTint[8];          // costume colors: rgb = linear color (0.5 neutral), w = blend weight
             uniform bool uHasTint, uWholeTint, uSoftAlpha;
+            uniform bool uCmaskUv1;
+            uniform bool uTintLayers;  // mdf2 CustomizeColor_BlendSwitch = 0    // mdf2 CustomizeColor_UseSecondaryUV: the color masks use the second UV set
             uniform vec3 uLightDir, uCamPos;
             uniform float uAmbient, uAlphaRef;
             uniform bool uAlphaTest, uUseNormalMap, uHasAlbedo;
@@ -133,10 +136,15 @@ public sealed unsafe class ModelRenderer : IDisposable
                 if (uWholeTint) {
                     a = mix(a, a * uTint[0].rgb * 2.0, uTint[0].w);
                 } else {
-                    vec4 m1 = texture(uCmask, vUv);
-                    vec4 m2 = texture(uCmask2, vUv);
-                    for (int i = 0; i < 4; i++) a = mix(a, a * uTint[i].rgb * 2.0, m1[i] * uTint[i].w);
-                    for (int i = 0; i < 4; i++) a = mix(a, a * uTint[i + 4].rgb * 2.0, m2[i] * uTint[i + 4].w);
+                    vec2 cuv = uCmaskUv1 ? vUv1 : vUv;
+                    vec4 m1 = texture(uCmask, cuv);
+                    vec4 m2 = texture(uCmask2, cuv);
+                    // mdf2 CustomizeColor_BlendSwitch = 1: each channel multiplies the result so far (Guile's suit).
+                    // = 0: layers, each channel recolors the ORIGINAL albedo and is laid over the result so far, so an
+                    // overlay (Yasmine's pink hair tips, slot 1) is not multiplied into the base color under it (black, slot 0)
+                    vec3 base = albedoLinear;
+                    for (int i = 0; i < 4; i++) a = mix(a, (uTintLayers ? base : a) * uTint[i].rgb * 2.0, m1[i] * uTint[i].w);
+                    for (int i = 0; i < 4; i++) a = mix(a, (uTintLayers ? base : a) * uTint[i + 4].rgb * 2.0, m2[i] * uTint[i + 4].w);
                 }
                 return clamp(a, 0.0, 1.0);
             }
@@ -253,6 +261,8 @@ public sealed unsafe class ModelRenderer : IDisposable
         _uHasTint = gl.GetUniformLocation(_prog, "uHasTint");
         _uWholeTint = gl.GetUniformLocation(_prog, "uWholeTint");
         _uSoftAlpha = gl.GetUniformLocation(_prog, "uSoftAlpha");
+        _uCmaskUv1 = gl.GetUniformLocation(_prog, "uCmaskUv1");
+        _uTintLayers = gl.GetUniformLocation(_prog, "uTintLayers");
         _uSkinned = gl.GetUniformLocation(_prog, "uSkinned");
         _uSurface = gl.GetUniformLocation(_prog, "uSurface");
         _uMetal = gl.GetUniformLocation(_prog, "uMetal");
@@ -423,6 +433,8 @@ public sealed unsafe class ModelRenderer : IDisposable
             verts[o + 3] = m.Normals[v * 3]; verts[o + 4] = m.Normals[v * 3 + 1]; verts[o + 5] = m.Normals[v * 3 + 2];
             verts[o + 6] = m.Tangents[v * 4]; verts[o + 7] = m.Tangents[v * 4 + 1]; verts[o + 8] = m.Tangents[v * 4 + 2]; verts[o + 9] = m.Tangents[v * 4 + 3];
             verts[o + 10] = m.Uv0[v * 2]; verts[o + 11] = m.Uv0[v * 2 + 1];
+            var uv1 = m.Uv1 ?? m.Uv0;
+            verts[o + 24] = uv1[v * 2]; verts[o + 25] = uv1[v * 2 + 1];
             if (m.BoneIndices is not null && m.BoneWeights is not null)
                 for (int k = 0; k < 6; k++)
                 {
@@ -466,6 +478,7 @@ public sealed unsafe class ModelRenderer : IDisposable
             _gl.EnableVertexAttribArray(4 + a);
             _gl.VertexAttribPointer(4 + a, 3, VertexAttribPointerType.Float, false, stride, (void*)(48 + a * 12));
         }
+        _gl.EnableVertexAttribArray(8); _gl.VertexAttribPointer(8, 2, VertexAttribPointerType.Float, false, stride, (void*)96);
         _gl.BindVertexArray(0);
 
         if (palette.Length > 0)
@@ -572,6 +585,8 @@ public sealed unsafe class ModelRenderer : IDisposable
                 bool tint = useColors && mat.Tint is not null;
                 _gl.Uniform1(_uHasTint, tint ? 1 : 0);
                 _gl.Uniform1(_uWholeTint, mat.WholeTint ? 1 : 0);
+                _gl.Uniform1(_uCmaskUv1, mat.CmaskUv1 ? 1 : 0);
+                _gl.Uniform1(_uTintLayers, mat.TintLayers ? 1 : 0);
                 if (tint)
                     fixed (Vector4* t = mat.Tint) _gl.Uniform4(_uTint, 8, (float*)t);
                 _gl.Uniform1(_uHasAlbedo, mat.AlbedoKey is not null ? 1 : 0);
