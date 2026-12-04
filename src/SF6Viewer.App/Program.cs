@@ -9,6 +9,10 @@ using Silk.NET.Windowing;
 
 // --snapshot <out.png> <character> <costume> [yawDegrees] [full|head] [color] [motlistLabel clipIndex frame [warmupFrames]]
 //   Renders one costume offscreen, saves a PNG, and exits (used for automated render checks; no window appears)
+// Single-file builds can't find the GLFW backends by reflection: register them explicitly
+Silk.NET.Windowing.Glfw.GlfwWindowing.RegisterPlatform();
+Silk.NET.Input.Glfw.GlfwInput.RegisterPlatform();
+
 string[] cli = Environment.GetCommandLineArgs().Skip(1).ToArray();
 bool snapshotMode = cli.Length >= 4 && cli[0] == "--snapshot";
 // --uishot <out.png> [auto|zh|en] [char|motion|look|tools]: the whole window with its UI, offscreen (UI checks)

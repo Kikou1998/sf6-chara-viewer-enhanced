@@ -8,3 +8,4 @@ out/
 imgui.ini
 pet_settings.json
 *.png
+release/
