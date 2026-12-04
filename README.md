@@ -11,7 +11,7 @@ A standalone 3D viewer for Street Fighter 6 costumes and mods. It reads the game
 - **PBR rendering:**
   - Shadows, ambient occlusion, bloom and filmic tone mapping.
   - Skin with subsurface scattering, plus hair and eye shaders.
-- **Animations:** every motion list of the fighter.
+- **Animations:** every motion list of the fighter, with the game's facial expressions (eyes, mouth, brows) played along.
 - **Physics:** hair, cloth and jiggle physics from the game's chain data, with body collisions.
 - **Desktop pet mode:**
   - The fighter stands on your desktop: transparent, always on top.
@@ -91,7 +91,7 @@ This is an unofficial fan-made tool. It is not affiliated with, endorsed by or s
 - **擬真算圖：**
   - 陰影、環境光遮蔽、光暈、電影色調。
   - 皮膚次表面散射，以及頭髮和眼睛的著色。
-- **動作：** 可播放角色所有的動作清單。
+- **動作：** 可播放角色所有的動作清單，並同步播放遊戲的臉部表情（眼睛、嘴巴、眉毛）。
 - **物理：** 頭髮、衣服、晃動物理採用遊戲的物理資料，並會跟身體碰撞。
 - **桌寵模式：**
   - 角色站在桌面上，背景透明、永遠在最上層。

@@ -80,6 +80,8 @@ public sealed partial class PetAnimator
     [GeneratedRegex(@"_ATK_(\d)")]
     private static partial Regex AttackDirection();
 
+    private FacialRig? _face;
+
     private void Load(GameFileSystem vfs, int character)
     {
         var lists = MotionCatalog.Find(vfs, character);
@@ -126,6 +128,7 @@ public sealed partial class PetAnimator
                 list.AddRange(Read(e).Where(c => c.FrameCount > 5 && keep(c)));
             found[a] = list;
         }
+        try { _face = FacialRig.Load(vfs, character); } catch { _face = null; }   // facial expressions
         AddFrom(PetAction.Taunt, e => e.Label.StartsWith("etc/provocative"), _ => true);
         AddFrom(PetAction.Attack, e => e.Label.StartsWith("attack/") || e.Label.StartsWith("basic/skill_"), _ => true);
         AddFrom(PetAction.Special, e => e.Label.StartsWith("specialskill/"),
@@ -270,6 +273,7 @@ public sealed partial class PetAnimator
             }
         }
 
+        if (_loading.IsCompleted && skeleton.Face != _face) skeleton.Face = _face;
         var clip = _cur!;
         _frame += dt * clip.FrameRate;
         float end = Math.Max(clip.FrameCount, 1);

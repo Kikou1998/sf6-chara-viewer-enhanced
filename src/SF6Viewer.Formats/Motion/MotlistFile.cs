@@ -213,7 +213,49 @@ public static class MotlistFile
             }
             clip.Bones.Add(anim);
         }
+        if (boneClipCount == 0) ReadFrameTable(r, clip);
         return clip;
+    }
+
+    /// <summary>
+    /// Baked clips without bone clip headers (facial clips such as taunts and the facial pose library FCE_ROM):
+    /// mot+0x38 points to { tracks offset, track count, frame count }; each track is { frames offset, bone hash } and
+    /// its frames are offsets to (deduplicated) 48-byte samples { flags, position, rotation xyzw, scale, pad }.
+    /// </summary>
+    private static void ReadFrameTable(Reader r, MotionClip clip)
+    {
+        r.Pos = 0x38;
+        long table = r.I64();
+        if (table <= 0) return;
+        r.Pos = table;
+        long tracks = r.I64();
+        int count = (int)r.U32(), frames = (int)r.U32();
+        if (tracks <= 0 || count <= 0 || count > 4096 || frames <= 0 || frames > 100000) return;
+        var times = new float[frames];
+        for (int f = 0; f < frames; f++) times[f] = f;
+        for (int k = 0; k < count; k++)
+        {
+            r.Pos = tracks + k * 8L;
+            r.Pos = r.I64();
+            long framePtrs = r.I64();
+            var anim = new BoneAnim { BoneHash = r.U32() };
+            var pos = new Vector3[frames]; var rot = new Quaternion[frames]; var scl = new Vector3[frames];
+            uint allFlags = 0;
+            for (int f = 0; f < frames; f++)
+            {
+                r.Pos = framePtrs + f * 8L;
+                r.Pos = r.I64();
+                allFlags |= r.U32();
+                pos[f] = r.Vec3();
+                var q = r.Vec4();
+                rot[f] = new Quaternion(q.X, q.Y, q.Z, q.W);
+                scl[f] = r.Vec3();
+            }
+            if ((allFlags & 1) != 0) anim.Position = new KeyTrack<Vector3>(times, pos);
+            if ((allFlags & 2) != 0) anim.Rotation = new KeyTrack<Quaternion>(times, rot);
+            if ((allFlags & 4) != 0) anim.Scale = new KeyTrack<Vector3>(times, scl);
+            clip.Bones.Add(anim);
+        }
     }
 
     private static Vector3 Bits3(ulong packed, int bits)

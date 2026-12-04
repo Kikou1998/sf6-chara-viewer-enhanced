@@ -18,6 +18,8 @@ public sealed class AnimationController
     private List<MotionClip> _clips = [];
     private int _clipIdx = -1;
     private string _status = "";
+    private Task<FacialRig?>? _faceLoading;
+    private FacialRig? _face;
 
     public bool Enabled = true;
     public bool Playing = true;
@@ -25,6 +27,8 @@ public sealed class AnimationController
     public bool InPlace = true;
     public float Speed = 1f;
     public float Frame;
+    /// <summary>Animate the face with the game's facial clips</summary>
+    public bool Facial = true;
 
     public MotionClip? Clip => _clipIdx >= 0 && _clipIdx < _clips.Count ? _clips[_clipIdx] : null;
     public bool IsLoading => _loading is not null;
@@ -35,6 +39,7 @@ public sealed class AnimationController
         if (character == _character) return;
         _character = character;
         _motlists = MotionCatalog.Find(vfs, character);
+        LoadFace(vfs, character);
         _clips = []; _clipIdx = -1; _motlistIdx = -1;
         _status = _motlists.Count == 0 ? "No motion lists found for this character" : "";
         if (_motlists.Count > 0) LoadMotlist(vfs, 0);
@@ -49,12 +54,19 @@ public sealed class AnimationController
         string? clip = Clip?.Name;
         float frame = Frame;
         _motlists = MotionCatalog.Find(vfs, ch);
+        LoadFace(vfs, ch);
         _character = ch;
         if (keep >= 0 && keep < _motlists.Count)
         {
             LoadMotlist(vfs, keep, clip);
             Frame = frame;
         }
+    }
+
+    private void LoadFace(GameFileSystem vfs, int character)
+    {
+        _face = null;
+        _faceLoading = Task.Run(() => { try { return FacialRig.Load(vfs, character); } catch { return null; } });
     }
 
     private void LoadMotlist(GameFileSystem vfs, int index, string? clipName = null)
@@ -74,6 +86,7 @@ public sealed class AnimationController
         if (i < 0) { _status = "No motion list matches " + label; return; }
         LoadMotlist(vfs, i);
         _loading!.Wait();
+        _faceLoading?.Wait();
         Poll();
         _clipIdx = Math.Clamp(clip, 0, Math.Max(0, _clips.Count - 1));
         Frame = frame;
@@ -82,6 +95,7 @@ public sealed class AnimationController
 
     private void Poll()
     {
+        if (_faceLoading is { IsCompleted: true } ft) { _faceLoading = null; _face = ft.IsCompletedSuccessfully ? ft.Result : null; }
         if (_loading is not { IsCompleted: true } task) return;
         _loading = null;
         if (!task.IsCompletedSuccessfully)
@@ -120,6 +134,8 @@ public sealed class AnimationController
             if (Frame >= end) Frame = Loop ? Frame % end : end;
             if (Frame < 0) Frame = Loop ? end + Frame % end : 0;
         }
+        var face = Facial ? _face : null;
+        if (skeleton.Face != face) skeleton.Face = face;
         skeleton.Pose(clip, Frame, InPlace);
     }
 
@@ -132,6 +148,8 @@ public sealed class AnimationController
         ImGui.SameLine(ImGui.GetContentRegionAvail().X * 0.5f + 16);
         ImGui.Checkbox(Loc.T("In place") + "##inplace", ref InPlace);
         Theme.HelpTip(Loc.T("Keep the character on the spot (ignore walking / dashing movement)"));
+        ImGui.Checkbox(Loc.T("Facial expressions") + "##facial", ref Facial);
+        Theme.HelpTip(Loc.T("Play the game's facial animation (eyes, mouth, brows) with the motion"));
         ImGui.BeginDisabled(!Enabled);
 
         Theme.Row(Loc.T("Motion list"), 110);
@@ -175,6 +193,7 @@ public sealed class AnimationController
                 Theme.Row(Loc.T("Speed"), 110);
                 ImGui.SliderFloat("##speed", ref Speed, 0.05f, 2f, "%.2fx");
                 ImGui.TextDisabled(Loc.F("{0} tracks, {1} match this model", clip.Bones.Count, skeleton.Matches(clip)));
+                if (Facial && _face is not null && skeleton.FaceClipName is { } fc) ImGui.TextDisabled(Loc.F("Face: {0}", fc));
             }
         }
         ImGui.EndDisabled();

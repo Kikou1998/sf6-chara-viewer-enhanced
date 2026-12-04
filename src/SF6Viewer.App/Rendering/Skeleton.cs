@@ -404,7 +404,38 @@ public sealed class Skeleton
                 locals[i] = (Vector3.Lerp(a[i].s, locals[i].s, w), Quaternion.Normalize(Quaternion.Slerp(qa, qb, w)), Vector3.Lerp(a[i].t, locals[i].t, w));
             }
         }
+        if (Face is { } rig) ApplyFace(rig, locals, clip, frame, from is not null && weight < 1 ? from : null, fromFrame, weight);
         Compose(i => Matrix4x4.CreateScale(locals[i].s) * Matrix4x4.CreateFromQuaternion(locals[i].r) * Matrix4x4.CreateTranslation(locals[i].t));
+    }
+
+    /// <summary>Facial expressions: set to the fighter's facial rig to animate the face along with the body clips.</summary>
+    public FacialRig? Face
+    {
+        get => _face;
+        set { _face = value; _faceBones = value is null ? [] : [.. value.BoneHashes.Select(h => _byHash.TryGetValue(h, out int i) ? i : -1)]; }
+    }
+    private FacialRig? _face;
+    private int[] _faceBones = [];
+    private readonly float[] _faceWeights = FacialRig.NewWeights();
+    /// <summary>The facial clip used for the last pose (UI)</summary>
+    public string? FaceClipName { get; private set; }
+
+    private void ApplyFace(FacialRig rig, (Vector3 s, Quaternion r, Vector3 t)[] locals, MotionClip clip, float frame, MotionClip? from, float fromFrame, float weight)
+    {
+        Array.Clear(_faceWeights);
+        var (face, ff) = rig.Match(clip, frame);
+        FaceClipName = face?.Name;
+        float w = from is null ? 1 : Math.Clamp(weight, 0, 1);
+        if (face is not null) rig.Weights(face, ff, _faceWeights, w);
+        if (from is not null && rig.Match(from, fromFrame) is ({ } pf, var pff)) rig.Weights(pf, pff, _faceWeights, 1 - w);
+        for (int k = 0; k < _faceBones.Length; k++)
+        {
+            int i = _faceBones[k];
+            if (i < 0) continue;
+            var (s, r, t) = locals[i];
+            rig.Apply(k, _faceWeights, ref s, ref r, ref t);
+            locals[i] = (s, r, t);
+        }
     }
 
     private (Vector3 s, Quaternion r, Vector3 t)[] Sample(MotionClip clip, float frame, bool inPlace)
