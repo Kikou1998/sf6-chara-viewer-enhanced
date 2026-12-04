@@ -113,6 +113,9 @@ public static class PetHost
         var clock = Stopwatch.StartNew();
         double lastClick = -1;
         bool prevLeft = false, prevJump = false, stageReady = false;
+        // Desktop-wide input through low-level hooks; polling GetAsyncKeyState is only the fallback
+        GlobalInput? globalInput = testOut is null ? GlobalInput.TryStart() : null;
+        int prevClicks = globalInput?.LeftClicks ?? 0;
         float stageX = 0, stageBaseY = 0;   // side-scrolling: window position on the ground
         int jumpMove = 0;                   // horizontal direction a jump was started with
         double lastNow = 0;
@@ -276,11 +279,15 @@ public static class PetHost
 
             // Desktop input (read globally, so it works while another program has the focus)
             bool leftDown = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
+            // The hooks count every press, including quick clicks that start and end between two frames
+            int clicks = globalInput?.LeftClicks ?? 0;
+            bool newClick = globalInput is not null ? clicks != prevClicks : leftDown && !prevLeft;
+            prevClicks = clicks;
             if (pet is not null && testOut is null)
             {
-                bool Key(int vk) => ps.DesktopInput && (GetAsyncKeyState(vk) & 0x8000) != 0;
+                bool Key(int vk) => ps.DesktopInput && (globalInput?.IsDown(vk) ?? (GetAsyncKeyState(vk) & 0x8000) != 0);
                 // A left click that goes through to the desktop or another window = attack
-                bool clickElsewhere = ps.DesktopInput && leftDown && !prevLeft && passthrough && !pet.IsBusy;
+                bool clickElsewhere = ps.DesktopInput && newClick && passthrough && !pet.IsBusy;
                 if (!ps.StageMode)
                 {
                     // W/D held = walk forward on the spot, S/A held = walk back
@@ -373,6 +380,7 @@ public static class PetHost
         window.Closing += () =>
         {
             SavePlacement();
+            globalInput?.Dispose();
             app.Dispose();
             imgui.Dispose();
             input.Dispose();
@@ -439,6 +447,16 @@ public static class PetHost
             ImGui.Separator();
             if (ImGui.MenuItem(L("自己隨機做動作", "Act on its own"), null, pet.AutoActions)) { pet.AutoActions = !pet.AutoActions; save(); }
             if (ImGui.MenuItem(L("回應桌面點擊和按鍵", "React to desktop clicks and keys"), null, ps.DesktopInput)) { ps.DesktopInput = !ps.DesktopInput; save(); }
+            // Programs running as administrator (many games and their anti-cheat) hide their input from normal-rights
+            // programs, so the pet only reacts inside them when it runs as administrator too
+            if (IsElevated) ImGui.TextDisabled(L("（已用系統管理員執行）", "(running as administrator)"));
+            else
+            {
+                if (ImGui.MenuItem(L("以系統管理員重新啟動", "Restart as administrator"))) RestartElevated(window);
+                if (ImGui.IsItemHovered())
+                    ImGui.SetTooltip(L("用系統管理員執行的遊戲裡，桌寵要用系統管理員執行才偵測得到按鍵和點擊",
+                                       "Games running as administrator hide their keys and clicks;\nthe pet sees them only when it runs as administrator too"));
+            }
             if (ImGui.MenuItem(L("橫向移動模式", "Side-scrolling mode"), null, ps.StageMode)) { ps.StageMode = !ps.StageMode; save(); }
             if (ImGui.IsItemHovered())
                 ImGui.SetTooltip(L("A／D：左右走　W：跳　S：蹲\n點其他地方：攻擊（蹲下、跳起時會出蹲下、跳躍攻擊）",
@@ -487,6 +505,24 @@ public static class PetHost
         ImGui.EndPopup();
     }
 
+    private static readonly bool IsElevated = OperatingSystem.IsWindows()
+        && new System.Security.Principal.WindowsPrincipal(System.Security.Principal.WindowsIdentity.GetCurrent())
+            .IsInRole(System.Security.Principal.WindowsBuiltInRole.Administrator);
+
+    /// <summary>Starts this pet again with administrator rights (Windows asks first), then closes this one.</summary>
+    private static void RestartElevated(Silk.NET.Windowing.IWindow window)
+    {
+        var exe = Environment.ProcessPath;
+        if (exe is null) return;
+        var args = string.Join(" ", Environment.GetCommandLineArgs().Skip(1).Select(a => a.Contains(' ') ? $"\"{a}\"" : a));
+        try
+        {
+            Process.Start(new ProcessStartInfo(exe, args) { UseShellExecute = true, Verb = "runas", WorkingDirectory = AppContext.BaseDirectory });
+            window.Close();
+        }
+        catch (System.ComponentModel.Win32Exception) { }   // the user said no to the Windows prompt: keep running as is
+    }
+
     /// <summary>Chinese menu text needs a CJK font; only the characters used are baked into the atlas.</summary>
     private static unsafe void ConfigureImGui()
     {
@@ -495,7 +531,7 @@ public static class PetHost
         var fonts = Environment.GetFolderPath(Environment.SpecialFolder.Fonts);
         var font = new[] { "msjh.ttc", "msyh.ttc", "mingliu.ttc" }.Select(f => Path.Combine(fonts, f)).FirstOrDefault(File.Exists);
         if (font is null) return;
-        const string text = "右鍵旋轉縮放或在框內位置重設、載入中…關閉拖曳：移動　點一下攻擊兩挑釁滾輪大小普通必殺技勝利姿勢（動作）自己隨機做頭髮／衣服物理視角側身斜角遊戲左右翻轉中特桌寵畫框被切到時調寬度高重設色不變只改其他地方前進後退回應桌面擊和按住WS橫向模式左右走跳蹲下躍時會出";
+        const string text = "右鍵旋轉縮放或在框內位置重設、載入中…關閉拖曳：移動　點一下攻擊兩挑釁滾輪大小普通必殺技勝利姿勢（動作）自己隨機做頭髮／衣服物理視角側身斜角遊戲左右翻轉中特桌寵畫框被切到時調寬度高重設色不變只改其他地方前進後退回應桌面擊和按住WS橫向模式左右走跳蹲下躍時會出以系統管理員重新啟動已用執行的遊戲裡要才偵測得到鍵";
         var builder = new ImFontGlyphRangesBuilderPtr(ImGuiNative.ImFontGlyphRangesBuilder_ImFontGlyphRangesBuilder());
         builder.AddRanges(io.Fonts.GetGlyphRangesDefault());
         builder.AddText(text);
