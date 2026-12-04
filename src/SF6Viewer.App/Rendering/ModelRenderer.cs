@@ -347,8 +347,10 @@ public sealed unsafe class ModelRenderer : IDisposable
             var draws = p.Draws.Where(d => d.group == g).ToList();
             var mats = draws.Select(d => d.mat.Name).ToHashSet();
             int tris = draws.Sum(d => d.count) / 3;
+            // Group N+100 is the mirrored-side copy of group N (Cammy's front strand 20/120, Kimberly's walkman 21/121):
+            // the game shows one side only, so it is hidden even though the two don't overlap in space
             if (g != 0 && seen.Any(s => s.mats.SetEquals(mats) && Math.Abs(s.tris - tris) <= 0.25 * Math.Max(s.tris, tris)
-                                        && (cells is null || SameSpace(cells, s.g, g)))) hidden.Add(g);
+                                        && (cells is null || s.g == g - 100 || SameSpace(cells, s.g, g)))) hidden.Add(g);
             else seen.Add((g, mats, tris));
         }
         return hidden;
