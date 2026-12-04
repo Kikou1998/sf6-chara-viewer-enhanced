@@ -21,17 +21,19 @@ public static class Sf6Paths
     public static FileLocation? ResolveTexture(GameFileSystem vfs, string texPath)
     {
         var basePath = ToNatives(texPath);
-        // The game draws the full-resolution copy under natives/stm/streaming/ when there is one; the plain path only
-        // supplies the low mips. Mods rely on it: a skin mod that ships only the streaming albedo wins over another
-        // mod's plain albedo (Juri 003 "no tats" skin + bunny costume).
-        // But a mod that replaces only the plain texture (full mips inside) beats the game's own streaming copy.
+        // The plain file's header says whether a full-resolution copy lives under natives/stm/streaming/: the game's
+        // low-res plain textures set bit 0 of the flags at 0x1C (0x01/0x81), standalone ones don't (0x80, or 0x00 from
+        // mod tools). Only a flagged plain texture is swapped for its streaming copy. A mod that replaces just the plain
+        // texture with a full one wins over the game's streaming copy, from a loose file or a pak mod (Ingrid nude paks:
+        // the body albedo only exists at the plain path).
         var streaming = Prefix + "streaming/" + basePath[Prefix.Length..];
         foreach (var ver in TexVersions)
         {
-            var s = vfs.Locate($"{streaming}.{ver}");
             var plain = vfs.Locate($"{basePath}.{ver}");
-            if (s is not null && !(plain?.Origin == FileOrigin.Loose && s.Origin == FileOrigin.Pak)) return s;
-            if (plain is not null) return plain;
+            var s = vfs.Locate($"{streaming}.{ver}");
+            if (plain is null) { if (s is not null) return s; continue; }
+            if (s is not null && vfs.ReadFile(plain.Path) is { Length: > 0x1D } head && (head[0x1C] & 1) != 0) return s;
+            return plain;
         }
         return null;
     }

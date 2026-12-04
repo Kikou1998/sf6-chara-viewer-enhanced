@@ -77,6 +77,9 @@ public sealed partial class PetAnimator
         _loading = Task.Run(() => Load(vfs, character));
     }
 
+    [GeneratedRegex(@"^(.*_ATK_\d[A-Z]{2})_[BC]$", RegexOptions.IgnoreCase)]
+    private static partial Regex RapidVariant();
+
     [GeneratedRegex(@"_ATK_(\d)")]
     private static partial Regex AttackDirection();
 
@@ -138,6 +141,10 @@ public sealed partial class PetAnimator
         // Normals by numpad direction: "ATK_5HP" standing, "ATK_2MK" crouching, "ATK_8HK" jumping (7/9 = back/forward jump)
         int Dir(MotionClip c) => AttackDirection().Match(c.Name) is { Success: true } m ? m.Groups[1].Value[0] - '0' : 5;
         normals = found[PetAction.Attack];
+        // "ATK_2LP_B" / "_C": the 2nd and 3rd hits of a rapid light attack. They start mid-motion and mostly hold a
+        // neutral crouch or stance, so on their own they look like a generic pose (Juri's 2LP_B). The base clip stays.
+        var names = normals.Select(c => c.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        normals = normals.Where(c => RapidVariant().Match(c.Name) is not { Success: true } m || !names.Contains(m.Groups[1].Value)).ToList();
         _atkCrouch = normals.Where(c => Dir(c) is 1 or 2 or 3).ToList();
         _atkAir = normals.Where(c => Dir(c) is 7 or 8 or 9).ToList();
         _atkStand = normals.Where(c => Dir(c) is 4 or 5 or 6).ToList();
@@ -218,6 +225,9 @@ public sealed partial class PetAnimator
         _atkStand = _atkStand.Where(Full).ToList();
         _atkCrouch = _atkCrouch.Where(Full).ToList();
         _atkAir = _atkAir.Where(Full).ToList();
+        if (Environment.GetEnvironmentVariable("SF6_DEBUG_PET") is not null)
+            foreach (var (label, list) in new[] { ("stand", _atkStand), ("crouch", _atkCrouch), ("air", _atkAir) })
+                Console.WriteLine($"{label}: " + string.Join(" ", list.Select(c => $"{c.Name}({c.FrameCount})")));
     }
 
     /// <summary>What plays when nothing else does: in the air, crouched, walking or standing</summary>

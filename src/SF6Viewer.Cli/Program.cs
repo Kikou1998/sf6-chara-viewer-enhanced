@@ -62,7 +62,27 @@ try
             Console.WriteLine($"MESH parsed in {sw.ElapsedMilliseconds} ms: {mesh.VertexCount:N0} verts, {mesh.Indices.Length / 3:N0} tris, {mesh.SubMeshes.Count} submeshes, {mesh.Bones.Count} bones");
             Console.WriteLine($"bounds {mesh.BoundsMin} .. {mesh.BoundsMax}");
             foreach (var sm in mesh.SubMeshes)
+            {
                 Console.WriteLine($"  group {sm.Group,3}  mat {sm.MaterialIndex,2} {mesh.MaterialNames.ElementAtOrDefault(sm.MaterialIndex),-30} tris {sm.IndexCount / 3:N0}");
+                if (args.Length < 4) continue;
+                // "mesh <root> <path> v": vertex bounds and the bones carrying most of the skin weight
+                var lo = new System.Numerics.Vector3(float.MaxValue); var hi = -lo;
+                var w = new Dictionary<int, float>();
+                for (int k = sm.IndexStart; k < sm.IndexStart + sm.IndexCount && k < mesh.Indices.Length; k++)
+                {
+                    int v = (int)mesh.Indices[k];
+                    var p = new System.Numerics.Vector3(mesh.Positions[v * 3], mesh.Positions[v * 3 + 1], mesh.Positions[v * 3 + 2]);
+                    lo = System.Numerics.Vector3.Min(lo, p); hi = System.Numerics.Vector3.Max(hi, p);
+                    if (mesh.BoneIndices is null || mesh.BoneWeights is null) continue;
+                    for (int j = 0; j < 6; j++)
+                    {
+                        int b = mesh.WeightedBoneMap.ElementAtOrDefault(mesh.BoneIndices[v * 6 + j]);
+                        w[b] = w.GetValueOrDefault(b) + mesh.BoneWeights[v * 6 + j];
+                    }
+                }
+                Console.WriteLine($"      bounds {lo:F2} .. {hi:F2}  bones: " + string.Join(", ", w.OrderByDescending(x => x.Value).Take(4)
+                    .Select(x => mesh.Bones.ElementAtOrDefault(x.Key)?.Name)));
+            }
             uint maxIdx = mesh.Indices.Length > 0 ? mesh.Indices.Max() : 0;
             Console.WriteLine($"max index {maxIdx} (vertex count {mesh.VertexCount}) {(maxIdx < mesh.VertexCount ? "OK" : "OUT OF RANGE")}");
             break;
@@ -75,6 +95,17 @@ try
                 foreach (var t in m.Textures) Console.WriteLine($"    tex  {t.Type,-28} {t.Path}");
                 if (args.Length > 3) foreach (var (k, v) in m.Properties) Console.WriteLine($"    prop {k,-28} {string.Join(", ", v)}");
             }
+            break;
+        }
+        case "chain":
+        {
+            var chain = SF6Viewer.Formats.Physics.ChainFile.Read(Load(args[1], args[2]));
+            foreach (var s in chain.Settings)
+                Console.WriteLine($"setting {s.Id}: grav {s.Gravity} damp {s.Damping:F2}/{s.SecondDamping:F2} spring {s.SpringForce:F2} limitRate {s.SpringLimitRate:F2} motion {s.MotionForce:F2} hard {s.Hardness:F2}");
+            foreach (var g in chain.Groups)
+                Console.WriteLine($"group {g.TerminateNodeName,-28} setting {g.SettingId} attr 0x{g.AttrFlags:X} nodes {g.Nodes.Count}: " + string.Join(" ", g.Nodes.Select(n =>
+                    $"[lim {n.AngleLimitRad * 180 / MathF.PI:F0} g {n.GravityCoef:F2} mode {n.AngleMode} rot {n.RotationType}]")));
+            Console.WriteLine($"{chain.Collisions.Count} collisions");
             break;
         }
         case "preset":

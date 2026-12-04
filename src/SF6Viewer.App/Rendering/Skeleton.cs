@@ -861,7 +861,13 @@ public sealed class Skeleton
             var carried = (target - _prevTarget[i]) * follow;
             _prevTarget[i] = target;
             _tail[i] += carried; _prevTail[i] += carried;
-            var tail = _tail[i] + (_tail[i] - _prevTail[i]) * (1f - _damp[i]) + (target - _tail[i]) * _spring[i] + _gravity[i] * gravityScale * dt2;
+            // The spring restores the segment toward its animated direction in world space, not toward the parent's
+            // simulated frame: otherwise a sagging root drags every segment's goal down with it and a stiff short strand
+            // (Cammy's side lock, spring 0.1) folds over the face. Angle limits stay relative to the parent, so long
+            // braids can still hang.
+            var animDir = animated[c].Translation - animated[i].Translation;
+            var rest = animDir.LengthSquared() > 1e-12f ? head + Vector3.Normalize(animDir) * len : target;
+            var tail = _tail[i] + (_tail[i] - _prevTail[i]) * (1f - _damp[i]) + (rest - _tail[i]) * _spring[i] + _gravity[i] * gravityScale * dt2;
             if (_colSet[i] >= 0) tail = Collide(tail, _colRadius[i], _colliders[_colSet[i]]);
             var dir = tail - head;
             float dl = dir.Length();
