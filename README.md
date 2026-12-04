@@ -16,6 +16,7 @@ A standalone 3D viewer for Street Fighter 6 costumes and mods. It reads the game
 - **Desktop pet mode:**
   - The fighter stands on your desktop: transparent, always on top.
   - Click elsewhere and it attacks; hold W/S to walk.
+  - Side-scrolling mode: A/D walk across the screen, W jumps, S crouches. Clicks give crouching or jumping attacks to match.
   - Drag to move it, right-drag to turn it, wheel to resize it.
 - **F5 reload:** after you install or edit a mod, only the changed files are re-read.
 - **UI language:** English and Traditional Chinese.
@@ -95,6 +96,7 @@ This is an unofficial fan-made tool. It is not affiliated with, endorsed by or s
 - **桌寵模式：**
   - 角色站在桌面上，背景透明、永遠在最上層。
   - 點其他地方它會出招，按住 W／S 可以前進、後退。
+  - 橫向移動模式：A／D 在螢幕上左右走，W 跳、S 蹲。蹲下或跳起時點擊，會出蹲下攻擊或跳躍攻擊。
   - 可以拖曳移動、右鍵拖曳旋轉、滾輪調大小。
 - **F5 重新載入：** 裝好或改了模組，按一下就更新。
 - **介面語言：** 繁體中文和英文。

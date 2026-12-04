@@ -21,6 +21,8 @@ public sealed class PetSettings
     public bool AutoActions { get; set; } = true;
     /// <summary>Reacts to the desktop: a click anywhere else = attack, W/D held = walk forward, S/A held = walk back</summary>
     public bool DesktopInput { get; set; } = true;
+    /// <summary>Side-scrolling mode: A/D walk across the screen, W jumps, S crouches; clicks attack to match</summary>
+    public bool StageMode { get; set; }
     /// <summary>Frame (window) size relative to the character: more room for kicks and jumps without shrinking her.</summary>
     public float FrameW { get; set; } = 1f;
     public float FrameH { get; set; } = 1f;
@@ -110,8 +112,12 @@ public static class PetHost
         Vector2D<int> winStart = default;
         var clock = Stopwatch.StartNew();
         double lastClick = -1;
-        bool prevLeft = false;
-        double testStart = -1;
+        bool prevLeft = false, prevJump = false, stageReady = false;
+        float stageX = 0, stageBaseY = 0;   // side-scrolling: window position on the ground
+        int jumpMove = 0;                   // horizontal direction a jump was started with
+        double lastNow = 0;
+        bool facingRight = true;
+        double testStart = -1, crouchSince = -1;
 
         void SavePlacement()
         {
@@ -263,17 +269,57 @@ public static class PetHost
                     }
                 }
             }
-            if (pendingClick && now - lastClick >= 0.3) { pendingClick = false; pet?.PlayRandomAttack(); }
+            if (pendingClick && now - lastClick >= 0.3) { pendingClick = false; if (ps.StageMode) pet?.StageAttack(); else pet?.PlayRandomAttack(); }
+            float stepDt = (float)Math.Min(now - lastNow, 0.1);
+            lastNow = now;
 
-            // Desktop input (read globally, so it works while another program has the focus): a left click that
-            // goes through to the desktop or another window = attack; W/D held = walk forward, S/A held = walk back
+            // Desktop input (read globally, so it works while another program has the focus)
             bool leftDown = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
             if (pet is not null && testOut is null)
             {
-                if (ps.DesktopInput && leftDown && !prevLeft && passthrough && !pet.IsBusy) pet.PlayRandomAttack();
-                bool Key(int vk) => (GetAsyncKeyState(vk) & 0x8000) != 0;
-                bool fwd = ps.DesktopInput && (Key('W') || Key('D')), back = ps.DesktopInput && (Key('S') || Key('A'));
-                pet.Walk = fwd == back ? 0 : fwd ? 1 : -1;
+                bool Key(int vk) => ps.DesktopInput && (GetAsyncKeyState(vk) & 0x8000) != 0;
+                // A left click that goes through to the desktop or another window = attack
+                bool clickElsewhere = ps.DesktopInput && leftDown && !prevLeft && passthrough && !pet.IsBusy;
+                if (!ps.StageMode)
+                {
+                    // W/D held = walk forward on the spot, S/A held = walk back
+                    if (clickElsewhere) pet.PlayRandomAttack();
+                    bool fwd = Key('W') || Key('D'), back = Key('S') || Key('A');
+                    pet.Walk = fwd == back ? 0 : fwd ? 1 : -1;
+                    pet.Crouch = false;
+                    stageReady = false;
+                }
+                else
+                {
+                    // Side-scrolling: A/D walk left/right across the screen (turning to face the way they walk),
+                    // W jumps, S crouches; a click attacks to match (crouching / jumping / standing)
+                    if (!stageReady || dragging) { stageX = window.Position.X; stageBaseY = window.Position.Y; stageReady = true; }
+                    int move = (Key('D') ? 1 : 0) - (Key('A') ? 1 : 0);
+                    bool jumpKey = Key('W');
+                    pet.Crouch = Key('S') && !pet.Airborne;
+                    if (move != 0 && !pet.Airborne && !pet.IsBusy) facingRight = move > 0;
+                    // The game view and three-quarter view show the fighter facing right; the profile view facing left
+                    ps.Flip = (ps.View != 0) != facingRight;
+                    if (jumpKey && !prevJump && !pet.Airborne && !pet.IsCrouching) { jumpMove = move; pet.Jump(move != 0 ? 1 : 0); }
+                    prevJump = jumpKey;
+                    bool walking = move != 0 && !pet.Airborne && !pet.IsCrouching && !pet.IsBusy;
+                    pet.Walk = walking ? 1 : 0;
+                    if (clickElsewhere) pet.StageAttack();
+
+                    // Pixels per meter: the window shows 2 x 0.705 x frame height character heights (over the zoom)
+                    var (mn, mx) = app.Bounds;
+                    float charH = Math.Max(0.5f, mx.Y - mn.Y);
+                    float ppm = window.Size.Y * Math.Clamp(ps.Zoom, 0.5f, 4f) / (2f * 0.705f * ps.FrameH * charH);
+                    float vx = pet.Airborne ? jumpMove * 2.4f : walking ? move * 1.6f : 0;   // m/s, about SF6 jump / walk speeds
+                    if (!dragging)
+                    {
+                        var wa = WorkArea();
+                        stageX = Math.Clamp(stageX + vx * ppm * stepDt, wa.Left - window.Size.X * 0.3f, wa.Right - window.Size.X * 0.7f);
+                        float lift = pet.JumpArc * 1.4f * ppm;   // jump height about 1.4 m
+                        var target = new Vector2D<int>((int)MathF.Round(stageX), (int)MathF.Round(stageBaseY - lift));
+                        if (target != window.Position) window.Position = target;
+                    }
+                }
             }
             prevLeft = leftDown;
 
@@ -301,7 +347,20 @@ public static class PetHost
             if (testOut is not null)
             {
                 if (pet is null || pet.IsLoading) return;
-                if (testStart < 0) { testStart = now; if (testAction is "walkf" or "walkb") pet.Walk = testAction == "walkf" ? 1 : -1; else if (Enum.TryParse<PetAction>(testAction, true, out var ta)) pet.Play(ta); Console.WriteLine($"taunts {pet.Count(PetAction.Taunt)}, attacks {pet.Count(PetAction.Attack)}, specials {pet.Count(PetAction.Special)}, wins {pet.Count(PetAction.Win)}"); }
+                // crouchatk: crouch, then attack once the crouch has settled
+                if (testAction == "crouchatk" && testStart < 0)
+                {
+                    pet.Crouch = true;
+                    if (crouchSince < 0) crouchSince = now;
+                    if (now - crouchSince < 0.5) return;
+                    testStart = now;
+                    pet.StageAttack();
+                }
+                if (testStart < 0) { testStart = now; if (testAction is "walkf" or "walkb") pet.Walk = testAction == "walkf" ? 1 : -1;
+                    else if (testAction == "crouch") pet.Crouch = true;
+                    else if (testAction == "jump") pet.Jump(0);
+                    else if (testAction == "jumpatk") { pet.Jump(1); pet.StageAttack(); }
+                    else if (Enum.TryParse<PetAction>(testAction, true, out var ta)) pet.Play(ta); Console.WriteLine($"taunts {pet.Count(PetAction.Taunt)}, attacks {pet.Count(PetAction.Attack)}, specials {pet.Count(PetAction.Special)}, wins {pet.Count(PetAction.Win)}"); }
                 if (now - testStart < 0.35) return;
                 Console.WriteLine("playing " + pet.CurrentName);
                 Rendering.Snapshot.Capture(gl, fb.X, fb.Y, (w, h) => app.RenderScene(w, h), testOut);
@@ -379,6 +438,10 @@ public static class PetHost
             ImGui.Separator();
             if (ImGui.MenuItem(L("自己隨機做動作", "Act on its own"), null, pet.AutoActions)) { pet.AutoActions = !pet.AutoActions; save(); }
             if (ImGui.MenuItem(L("回應桌面點擊和按鍵", "React to desktop clicks and keys"), null, ps.DesktopInput)) { ps.DesktopInput = !ps.DesktopInput; save(); }
+            if (ImGui.MenuItem(L("橫向移動模式", "Side-scrolling mode"), null, ps.StageMode)) { ps.StageMode = !ps.StageMode; save(); }
+            if (ImGui.IsItemHovered())
+                ImGui.SetTooltip(L("A／D：左右走　W：跳　S：蹲\n點其他地方：攻擊（蹲下、跳起時會出蹲下、跳躍攻擊）",
+                                   "A/D: walk left/right   W: jump   S: crouch\nClick elsewhere: attack (crouching / jumping attacks too)"));
         }
         if (ImGui.MenuItem(L("頭髮／衣服物理", "Hair / cloth physics"), null, app.Physics)) app.Physics = !app.Physics;
         if (ImGui.BeginMenu(L("視角", "View")))
@@ -431,7 +494,7 @@ public static class PetHost
         var fonts = Environment.GetFolderPath(Environment.SpecialFolder.Fonts);
         var font = new[] { "msjh.ttc", "msyh.ttc", "mingliu.ttc" }.Select(f => Path.Combine(fonts, f)).FirstOrDefault(File.Exists);
         if (font is null) return;
-        const string text = "右鍵旋轉縮放或在框內位置重設、載入中…關閉拖曳：移動　點一下攻擊兩挑釁滾輪大小普通必殺技勝利姿勢（動作）自己隨機做頭髮／衣服物理視角側身斜角遊戲左右翻轉中特桌寵畫框被切到時調寬度高重設色不變只改其他地方前進後退回應桌面擊和按住WS";
+        const string text = "右鍵旋轉縮放或在框內位置重設、載入中…關閉拖曳：移動　點一下攻擊兩挑釁滾輪大小普通必殺技勝利姿勢（動作）自己隨機做頭髮／衣服物理視角側身斜角遊戲左右翻轉中特桌寵畫框被切到時調寬度高重設色不變只改其他地方前進後退回應桌面擊和按住WS橫向模式左右走跳蹲下躍時會出";
         var builder = new ImFontGlyphRangesBuilderPtr(ImGuiNative.ImFontGlyphRangesBuilder_ImFontGlyphRangesBuilder());
         builder.AddRanges(io.Fonts.GetGlyphRangesDefault());
         builder.AddText(text);
