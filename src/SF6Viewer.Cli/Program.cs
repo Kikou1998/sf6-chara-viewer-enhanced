@@ -152,6 +152,18 @@ try
                 }
             break;
         }
+        case "resolve":
+        {
+            // Which costume each borrowed part comes from, for every character and costume
+            using var vfs = GameFileSystem.Open(args[1], keys);
+            foreach (var (ch, costumes) in CostumeScanner.Scan(vfs))
+                foreach (int co in costumes)
+                {
+                    var borrowed = CostumeScanner.Resolve(vfs, ch, co).Where(p => p.Label.Contains("(from")).Select(p => p.Label);
+                    Console.WriteLine($"esf{ch:000} {co:000}: {string.Join(", ", borrowed)}");
+                }
+            break;
+        }
         case "probe":
         {
             using var vfs = GameFileSystem.Open(args[1], keys);

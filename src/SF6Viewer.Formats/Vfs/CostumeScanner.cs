@@ -70,6 +70,10 @@ public static class CostumeScanner
             int source = -1;
             if (wanted.Count > 0)
             {
+                // Extra materials the preset doesn't color count against a candidate (Ryu 002 takes 003's beardless head,
+                // not 000's with esf_Beard), except mouth parts no preset ever colors: Kimberly 001/002 otherwise took
+                // 003's head (no teeth, no lower face: made for a masked outfit) over 000's for its esf_Teeth00.
+                // On a tie the earlier candidate, 000, stays.
                 double best = 0;
                 foreach (int c in new[] { 0 }.Concat(Enumerable.Range(1, MaxCostume)))
                 {
@@ -77,7 +81,8 @@ public static class CostumeScanner
                     var names = MaterialNames(vfs, character, c, p);
                     if (names is null) continue;
                     int hit = names.Count(wanted.Contains);
-                    double score = hit - 0.25 * (names.Count - hit);
+                    int extra = names.Count(n => !wanted.Contains(n) && !NeverColored.IsMatch(n));
+                    double score = hit - 0.25 * extra;
                     if (hit > 0 && score > best) { best = score; source = c; }
                 }
             }
@@ -101,6 +106,9 @@ public static class CostumeScanner
         }
         return parts;
     }
+
+    private static readonly System.Text.RegularExpressions.Regex NeverColored =
+        new("teeth|tooth|tongue|mouth", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
 
     private static List<string>? MaterialNames(GameFileSystem vfs, int character, int costume, int part)
     {
