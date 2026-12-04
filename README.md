@@ -45,6 +45,23 @@ SF6Viewer.App --pet <character> <costume> <color>
 dotnet run --project src/SF6Viewer.Cli -- paks "<game folder>"
 ```
 
+### Building the release package
+
+The release zip is built from this repository with:
+
+```
+dotnet publish src/SF6Viewer.App -c Release -r win-x64 --self-contained -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=false -o publish
+```
+
+Then `publish/SF6Viewer.App.exe` is renamed to `SF6ModViewer.exe` and zipped with `cimgui.dll`, `glfw3.dll` (native libraries from the Silk.NET / ImGui.NET NuGet packages), `LICENSE.txt` and `README.txt`. The executable is self-contained .NET and is not code-signed.
+
+### What the program does on your system
+
+- It only **reads** the Street Fighter 6 folder (paks and loose mod files) and never writes to it.
+- It writes only its own settings files (`viewer_settings.json`, `pet_settings.json`) next to the executable (plus a PNG when run with the `--snapshot` testing option).
+- It makes no network connections.
+- **Desktop pet only:** to let the pet react to clicks and A/W/S/D anywhere on the desktop, it installs Windows low-level keyboard and mouse hooks (`WH_KEYBOARD_LL` / `WH_MOUSE_LL`, see [`GlobalInput.cs`](src/SF6Viewer.App/Pet/GlobalInput.cs)). It keeps only whether a key or button is currently held, in memory; nothing is logged, stored or sent. The hooks exist only while the pet window is open, and the pet menu can turn desktop input off. "Restart as administrator" in the pet menu relaunches the pet with Windows' consent prompt, for games that run as administrator.
+
 ## Project structure
 
 - `src/SF6Viewer.Formats`: RE Engine formats (pak, VFS, tex, mesh, mdf2, motlist, chain, RSZ user files). It has no GPU dependency.
