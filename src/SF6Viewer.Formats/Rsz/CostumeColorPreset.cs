@@ -62,8 +62,11 @@ public sealed class CostumeColorPreset
                     bool unused = Vector3.Distance(color, new Vector3(0.5f)) <= 0.02f || (!enabled && color == Vector3.Zero);
                     float weight = enabled || !unused ? 1 : 0;
                     int option = cc.Get<int>("Option");
-                    if (weight > 0 && option > 0 && rsz[option].Get<int>("BlendRate") is int br && br > 0 && rsz[br].Get<bool>("Enable"))
-                        weight = rsz[br].Get<float>("_Value");
+                    // BlendRate 0 does not mean "no color": Manon 003 color 1's back hair and braid are enabled pink slots
+                    // with BlendRate 0 and show pink in game (also common on other hair, brows and lashes). Treat it as full.
+                    if (weight > 0 && option > 0 && rsz[option].Get<int>("BlendRate") is int br && br > 0 && rsz[br].Get<bool>("Enable")
+                        && rsz[br].Get<float>("_Value") is > 0 and var rate)
+                        weight = rate;
                     slots[i] = new ColorSlot(color, weight, enabled && weight > 0);
                 }
                 preset._byPart[(type, name)] = slots;

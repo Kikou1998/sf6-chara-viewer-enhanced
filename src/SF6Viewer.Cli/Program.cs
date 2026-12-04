@@ -118,6 +118,40 @@ try
                             $"{(s.Enabled ? "+" : "-")}({s.Color.X:F2},{s.Color.Y:F2},{s.Color.Z:F2})x{s.Weight:F1}")));
             break;
         }
+        case "tintscan":
+        {
+            // Preset slots that are disabled but carry a real color, where the material's own CustomizeColor_N is also set
+            using var vfs = GameFileSystem.Open(args[1], keys);
+            for (int ch = 0; ch < 40; ch++)
+                for (int co = 0; co < 30; co++)
+                {
+                    var pp = SF6Viewer.Formats.Rsz.CostumeColorPreset.PresetPath(ch, co, args.Length > 2 ? int.Parse(args[2]) : 1);
+                    if (vfs.ReadFile(pp) is not { } pd) continue;
+                    SF6Viewer.Formats.Rsz.CostumeColorPreset preset;
+                    try { preset = SF6Viewer.Formats.Rsz.CostumeColorPreset.Read(pd); } catch { continue; }
+                    foreach (int part in new[] { 0, 1, 2 })
+                    {
+                        var dir = $"natives/stm/product/model/esf/esf{ch:000}/{co:000}/{part:00}/esf{ch:000}_{co:000}_{part:00}";
+                        var md = vfs.ReadFile(dir + "_v00.mdf2.31") ?? vfs.ReadFile(dir + ".mdf2.31");
+                        if (md is null) continue;
+                        foreach (var m in SF6Viewer.Formats.Mdf.Mdf2File.Read(md))
+                        {
+                            var slots = preset.Find(part, m.Name);
+                            if (slots is null) continue;
+                            for (int i = 0; i < 8; i++)
+                            {
+                                var s = slots[i];
+                                if (s.Enabled || System.Numerics.Vector3.Distance(s.Color, new(0.5f)) <= 0.02f || s.Color == System.Numerics.Vector3.Zero) continue;
+                                if (!m.Properties.TryGetValue($"CustomizeColor_{i}", out var v) || v.Length < 3) continue;
+                                bool neutral = MathF.Abs(v[0] - 0.5f) < 0.02f && MathF.Abs(v[1] - 0.5f) < 0.02f && MathF.Abs(v[2] - 0.5f) < 0.02f;
+                                bool white = v[0] > 0.99f && v[1] > 0.99f && v[2] > 0.99f;
+                                Console.WriteLine($"esf{ch:000} {co:000} p{part} {m.Name,-30} slot{i} preset ({s.Color.X:F2},{s.Color.Y:F2},{s.Color.Z:F2})x{s.Weight:F1} mdf ({v[0]:F2},{v[1]:F2},{v[2]:F2}){(neutral ? " neutral" : white ? " white" : "")}");
+                            }
+                        }
+                    }
+                }
+            break;
+        }
         case "probe":
         {
             using var vfs = GameFileSystem.Open(args[1], keys);
