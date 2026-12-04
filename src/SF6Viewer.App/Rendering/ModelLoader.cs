@@ -119,6 +119,16 @@ public static class ModelLoader
         return mul;
     }
 
+    /// <summary>Slots with BlendRate 0 count as off, except on hair: Manon 003 color 1's back hair and braid are pink in
+    /// game with BlendRate 0, but full weight elsewhere paints the face (Arjun color 1: a red face from slot 7).</summary>
+    private static ColorSlot[]? ZeroRateOff(ColorSlot[]? s)
+    {
+        if (s is null || !s.Any(x => x.ZeroRate)) return s;
+        var c = (ColorSlot[])s.Clone();
+        for (int i = 0; i < c.Length; i++) if (c[i].ZeroRate) c[i] = c[i] with { Weight = 0, Enabled = false };
+        return c;
+    }
+
     private static Vector3 ToLinear(Vector3 c)
     {
         static float L(float v) => v <= 0.04045f ? v / 12.92f : MathF.Pow((v + 0.055f) / 1.055f, 2.4f);
@@ -150,11 +160,11 @@ public static class ModelLoader
         var bodySkinFromFace = new List<Vector4[]>();
         if (preset is not null)
         {
-            var headSlots = preset.Find(0, "esf_Head00");
+            var headSlots = ZeroRateOff(preset.Find(0, "esf_Head00"));
             if (headSlots is null || !headSlots[0].Enabled)
             {
                 var headPart = parts.FirstOrDefault(p => PartNumber(p.MeshPath) == 0 && p.SourcePresetPath is not null);
-                try { if (headPart is not null) headSlots = CostumeColorPreset.Read(vfs.ReadFile(headPart.SourcePresetPath!)!).Find(0, "esf_Head00"); } catch (Exception) { }
+                try { if (headPart is not null) headSlots = ZeroRateOff(CostumeColorPreset.Read(vfs.ReadFile(headPart.SourcePresetPath!)!).Find(0, "esf_Head00")); } catch (Exception) { }
             }
             if (headSlots is not null && headSlots[0].Enabled) headSkin = headSlots[0];   // a disabled head slot 0 may be unused (A.K.I.: bright red)
         }
@@ -224,6 +234,7 @@ public static class ModelLoader
                     {
                         var slots = preset?.Find(partNumber, matName);
                         var srcSlots = sourcePreset?.Find(partNumber, matName);
+                        if (!m.ShaderPath.Contains("Hair", StringComparison.OrdinalIgnoreCase)) { slots = ZeroRateOff(slots); srcSlots = ZeroRateOff(srcSlots); }
                         var t = new Vector4[8];
                         bool any = false;
                         bool skinMat = Has("Character_Body") || Has("Character_Face");
