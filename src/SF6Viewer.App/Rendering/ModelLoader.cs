@@ -147,6 +147,7 @@ public static class ModelLoader
 
         // Skin color: some bodies leave their skin slot disabled (Dee Jay 002) and take the head's skin color in game
         ColorSlot? headSkin = null;
+        var bodySkinFromFace = new List<Vector4[]>();
         if (preset is not null)
         {
             var headSlots = preset.Find(0, "esf_Head00");
@@ -174,7 +175,12 @@ public static class ModelLoader
                 if (missing.Count > 0 && FallbackMdf(vfs, mdfPath, mesh.MaterialNames) is { } fb)
                 {
                     mdf.AddRange(fb.mats.Where(x => missing.Contains(x.Name)));
-                    model.Warnings.Add($"{part.Label}: {(mdf.Count == fb.mats.Count(x => missing.Contains(x.Name)) ? "no material file" : "materials missing")}, using {Path.GetFileName(fb.path)}");
+                    model.Warnings.Add(mdf.Count == fb.mats.Count(x => missing.Contains(x.Name))
+                        ? $"{part.Label}: no material file, using {Path.GetFileName(fb.path)}"
+                        // The mod's mesh names materials its .mdf2 doesn't define: the mod's own .mdf2 (usually a
+                        // required option in Fluffy) isn't installed, so the game can't map them to the mod's textures either
+                        : $"{part.Label}: {missing.Count} of {mesh.MaterialNames.Count} mesh materials are not in {Path.GetFileName(mdfPath)}"
+                          + $" ({vfs.Locate(mdfPath)?.Origin}). A required mod option (its .mdf2) is probably not installed. Borrowed from {Path.GetFileName(fb.path)}.");
                 }
                 else if (mdf.Count == 0) model.Warnings.Add($"{part.Label}: no material file ({Path.GetFileName(mdfPath)})");
 
@@ -245,10 +251,15 @@ public static class ModelLoader
                             // A disabled slot's color still shows in game, below the material's own color
                             if (off is { } o) { t[i] = new Vector4(ToLinear(o.Color), o.Weight); any = true; }
                         }
-                        if (headSkin is { } hs && Has("Character_Body") && slots?[0].Enabled != true && srcSlots?[0].Enabled != true)
+                        if (Has("Character_Body") && slots?[0].Enabled != true && srcSlots?[0].Enabled != true)
                         {
-                            t[0] = new Vector4(ToLinear(hs.Color), hs.Weight);
-                            any = true;
+                            if (headSkin is { } hs) { t[0] = new Vector4(ToLinear(hs.Color), hs.Weight); any = true; }
+                            // No preset skin color for the body: it shows the face's skin tone in game. A mod body mdf2 with
+                            // CustomizeColor_0 = 1.0 white next to a vanilla face (0.5) otherwise renders twice as bright
+                            // (Juri 003 bunny + skin mods), so the face's final slot 0 is copied over after all parts load.
+                            // Only for that white placeholder: a body with its own skin value keeps it (Juri 002, Mai)
+                            else if (m.Properties.TryGetValue("CustomizeColor_0", out var bw) && bw.Length >= 3 && bw[0] > 0.99f && bw[1] > 0.99f && bw[2] > 0.99f)
+                            { bodySkinFromFace.Add(t); any = true; }
                         }
                         if (any) tint = t;
                     }
@@ -286,6 +297,13 @@ public static class ModelLoader
             {
                 model.Warnings.Add($"{part.Label}: {ex.Message}");
             }
+        }
+
+        if (bodySkinFromFace.Count > 0
+            && model.Parts.SelectMany(p => p.Materials).FirstOrDefault(m => m.Name == "esf_Head00" && m.Skin) is { } face)
+        {
+            var skin = face.Tint?[0] ?? new Vector4(0.5f, 0.5f, 0.5f, 1);   // untinted face = as painted (neutral 0.5)
+            foreach (var t in bodySkinFromFace) t[0] = skin;
         }
 
         // Read and parse textures in parallel (pak reads are serialized; decompression and parsing run in parallel)

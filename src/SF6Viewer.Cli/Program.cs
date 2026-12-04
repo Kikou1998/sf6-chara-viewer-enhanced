@@ -77,6 +77,16 @@ try
             }
             break;
         }
+        case "preset":
+        {
+            var preset = SF6Viewer.Formats.Rsz.CostumeColorPreset.Read(Load(args[1], args[2]));
+            foreach (int part in new[] { 0, 1, 2 })
+                foreach (var name in preset.MaterialsFor(part))
+                    if (args.Length < 4 || name.Contains(args[3], StringComparison.OrdinalIgnoreCase))
+                        Console.WriteLine($"part {part} {name,-28} " + string.Join(" ", preset.Find(part, name)!.Select(s =>
+                            $"{(s.Enabled ? "+" : "-")}({s.Color.X:F2},{s.Color.Y:F2},{s.Color.Z:F2})x{s.Weight:F1}")));
+            break;
+        }
         case "probe":
         {
             using var vfs = GameFileSystem.Open(args[1], keys);

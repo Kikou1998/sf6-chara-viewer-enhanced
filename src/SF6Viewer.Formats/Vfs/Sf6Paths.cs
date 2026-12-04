@@ -21,8 +21,18 @@ public static class Sf6Paths
     public static FileLocation? ResolveTexture(GameFileSystem vfs, string texPath)
     {
         var basePath = ToNatives(texPath);
+        // The game draws the full-resolution copy under natives/stm/streaming/ when there is one; the plain path only
+        // supplies the low mips. Mods rely on it: a skin mod that ships only the streaming albedo wins over another
+        // mod's plain albedo (Juri 003 "no tats" skin + bunny costume).
+        // But a mod that replaces only the plain texture (full mips inside) beats the game's own streaming copy.
+        var streaming = Prefix + "streaming/" + basePath[Prefix.Length..];
         foreach (var ver in TexVersions)
-            if (vfs.Locate($"{basePath}.{ver}") is { } loc) return loc;
+        {
+            var s = vfs.Locate($"{streaming}.{ver}");
+            var plain = vfs.Locate($"{basePath}.{ver}");
+            if (s is not null && !(plain?.Origin == FileOrigin.Loose && s.Origin == FileOrigin.Pak)) return s;
+            if (plain is not null) return plain;
+        }
         return null;
     }
 
