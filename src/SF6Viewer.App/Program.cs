@@ -39,6 +39,7 @@ Vector2? lastMouse = null;
 
 window.Load += () =>
 {
+    if (!snapshotMode && !uiShot) SF6Viewer.App.Ui.WindowIcon.Apply(window);
     gl = window.CreateOpenGL();
     input = window.CreateInput();
     var uiSettings = SF6Viewer.App.Ui.ViewerSettings.Load();

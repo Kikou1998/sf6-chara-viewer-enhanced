@@ -161,6 +161,7 @@ public static class PetHost
 
         window.Load += () =>
         {
+            if (testOut is null) SF6Viewer.App.Ui.WindowIcon.Apply(window);
             gl = window.CreateOpenGL();
             input = window.CreateInput();
             imgui = new ImGuiController(gl, window, input, ConfigureImGui);
