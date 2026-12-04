@@ -40,6 +40,8 @@ public sealed partial class PetAnimator
     private float _prevFrame, _fade = 1;
     private MotionClip? _lastAction;
 
+    private bool _pruned;
+
     public bool AutoActions = true;
     /// <summary>Walking in place: 1 = forward, -1 = backward, 0 = stand. Actions play over it and return to it.</summary>
     public int Walk;
@@ -52,7 +54,8 @@ public sealed partial class PetAnimator
     private float _airT;
     private int _jumpDir;
 
-    public bool IsLoading => !_loading.IsCompleted;
+    /// <summary>Motions still loading (or not yet checked against the skeleton, see <see cref="Prune"/>)</summary>
+    public bool IsLoading => !_pruned;
     /// <summary>An attack, taunt or other requested action is playing</summary>
     public bool IsBusy => _curIsAttack;
     public bool IsCrouching => _crouched;
@@ -145,7 +148,7 @@ public sealed partial class PetAnimator
     {
         List<MotionClip>? list;
         lock (_clips) _clips.TryGetValue(action, out list);
-        if (list is null) { _pending = action; return; }
+        if (list is null || !_pruned) { _pending = action; return; }   // played once the clips are checked
         PlayFrom(list);
     }
 
@@ -195,6 +198,25 @@ public sealed partial class PetAnimator
         _autoTimer = 8f + (float)_rng.NextDouble() * 14f;
     }
 
+    /// <summary>
+    /// Drops clips that only move a prop or a few bones and not the fighter: Viper's mirror, lips and head
+    /// ("_atama"), Mai's fan, Terry's items, Cammy's cat, Bison's horse. The game layers them on the main
+    /// clip; played alone, the fighter would stand frozen for seconds. A real motion moves most of the
+    /// skeleton: at least 60 % of the bones the stance moves.
+    /// </summary>
+    private void Prune(Skeleton skeleton)
+    {
+        _pruned = true;
+        int reference = _idle is not null ? skeleton.Matches(_idle) : 0;
+        if (reference <= 0) return;
+        bool Full(MotionClip c) => skeleton.Matches(c) >= reference * 0.6f;
+        lock (_clips)
+            foreach (var key in _clips.Keys.ToList()) _clips[key] = _clips[key].Where(Full).ToList();
+        _atkStand = _atkStand.Where(Full).ToList();
+        _atkCrouch = _atkCrouch.Where(Full).ToList();
+        _atkAir = _atkAir.Where(Full).ToList();
+    }
+
     /// <summary>What plays when nothing else does: in the air, crouched, walking or standing</summary>
     private (MotionClip? clip, Kind kind) Stance()
     {
@@ -206,6 +228,7 @@ public sealed partial class PetAnimator
     public void Update(float dt, Skeleton skeleton)
     {
         if (skeleton.IsEmpty) return;
+        if (!_pruned && _loading.IsCompleted) Prune(skeleton);
         if (_pending is { } p && !IsLoading) { _pending = null; Play(p); }
 
         // Jump: land when the air time is over (cuts a jumping attack short, as landing does in game)
