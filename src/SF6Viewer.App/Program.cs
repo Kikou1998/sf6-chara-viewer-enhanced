@@ -1,0 +1,127 @@
+using System.Numerics;
+using ImGuiNET;
+using SF6Viewer.App;
+using Silk.NET.Input;
+using Silk.NET.Maths;
+using Silk.NET.OpenGL;
+using Silk.NET.OpenGL.Extensions.ImGui;
+using Silk.NET.Windowing;
+
+// --snapshot <out.png> <character> <costume> [yawDegrees] [full|head] [color] [motlistLabel clipIndex frame [warmupFrames]]
+//   Renders one costume offscreen, saves a PNG, and exits (used for automated render checks; no window appears)
+string[] cli = Environment.GetCommandLineArgs().Skip(1).ToArray();
+bool snapshotMode = cli.Length >= 4 && cli[0] == "--snapshot";
+// --uishot <out.png> [auto|zh|en] [char|motion|look|tools]: the whole window with its UI, offscreen (UI checks)
+bool uiShot = cli.Length >= 2 && cli[0] == "--uishot";
+
+// --pet [character costume color]: desktop pet window (see PetHost)
+if (cli.Length > 0 && cli[0] == "--pet") { SF6Viewer.App.DesktopPet.PetHost.Run(cli); return; }
+
+var options = WindowOptions.Default with
+{
+    IsVisible = !snapshotMode && !uiShot,
+    Size = new Vector2D<int>(1600, 900),
+    Title = "SF6 Mod & Costume Viewer",
+    API = new GraphicsAPI(ContextAPI.OpenGL, ContextProfile.Core, ContextFlags.ForwardCompatible, new APIVersion(3, 3)),
+    Samples = 4,
+};
+
+using var window = Window.Create(options);
+GL gl = null!;
+IInputContext input = null!;
+ImGuiController imgui = null!;
+ViewerApp app = null!;
+Vector2? lastMouse = null;
+
+window.Load += () =>
+{
+    gl = window.CreateOpenGL();
+    input = window.CreateInput();
+    var uiSettings = SF6Viewer.App.Ui.ViewerSettings.Load();
+    SF6Viewer.App.Ui.Loc.Set(uiShot && cli.Length > 2 ? cli[2] : uiSettings.Language);
+    imgui = new ImGuiController(gl, window, input, () => SF6Viewer.App.Ui.Theme.Setup(uiSettings.GameRoot));
+    app = new ViewerApp(gl);
+    if (uiShot) app.ForceTab = cli.Length > 3 ? cli[3] : "char";
+
+    var keyboard = input.Keyboards.FirstOrDefault();
+    if (keyboard is not null) app.GetClipboard = () => keyboard.ClipboardText;
+
+    foreach (var kb in input.Keyboards)
+        kb.KeyDown += (k, key, _) =>
+        {
+            if (key == Key.F5) app.Reload();
+
+            // Silk.NET's ImGuiController doesn't connect the clipboard, so handle Ctrl+V here
+            bool ctrl = k.IsKeyPressed(Key.ControlLeft) || k.IsKeyPressed(Key.ControlRight);
+            if (ctrl && key == Key.V && ImGui.GetIO().WantTextInput)
+            {
+                var text = k.ClipboardText;
+                if (!string.IsNullOrEmpty(text))
+                    ImGui.GetIO().AddInputCharactersUTF8(text.ReplaceLineEndings("").Trim());
+            }
+        };
+
+    foreach (var mouse in input.Mice)
+    {
+        mouse.MouseMove += (m, pos) =>
+        {
+            var prev = lastMouse ?? pos;
+            lastMouse = pos;
+            if (ImGui.GetIO().WantCaptureMouse) return;
+            var d = pos - prev;
+            if (m.IsButtonPressed(MouseButton.Left)) app.Camera.Orbit(d.X, d.Y);
+            else if (m.IsButtonPressed(MouseButton.Right) || m.IsButtonPressed(MouseButton.Middle)) app.Camera.Pan(d.X, d.Y);
+        };
+        mouse.Scroll += (_, wheel) =>
+        {
+            if (!ImGui.GetIO().WantCaptureMouse) app.Camera.Zoom(wheel.Y);
+        };
+    }
+};
+
+int snapStage = 0, uiFrames = 0;
+window.Render += dt =>
+{
+    if (snapshotMode)
+    {
+        // Wait for the startup load, switch to the requested costume, wait again, then capture
+        app.Update();
+        if (app.IsLoading) return;
+        if (snapStage == 0) { app.SelectCostume(int.Parse(cli[2]), int.Parse(cli[3]), cli.Length > 6 ? int.Parse(cli[6]) : 1); snapStage = 1; return; }
+        if (cli.Length > 7) app.SetAnimationForSnapshot(cli[7], cli.Length > 8 ? int.Parse(cli[8]) : 0, cli.Length > 9 ? float.Parse(cli[9]) : 0f);
+        if (cli.Length > 10) app.WarmUpForSnapshot(int.Parse(cli[10]));
+        app.FrameForSnapshot(cli.Length > 4 ? float.Parse(cli[4]) : 0f, cli.Length > 5 ? cli[5] : "full");
+        SF6Viewer.App.Rendering.Snapshot.Capture(gl, 1024, 1024, (w, h) => app.RenderScene(w, h), cli[1]);
+        Console.WriteLine(app.Status);
+        foreach (var w in app.Warnings) Console.WriteLine("  warning: " + w);
+        window.Close();
+        return;
+    }
+
+    imgui.Update((float)dt);
+    var fb = window.FramebufferSize;
+    if (uiShot)
+    {
+        app.Update();
+        app.DrawUi();
+        if (app.IsLoading || ++uiFrames < 30) { imgui.Render(); return; }
+        SF6Viewer.App.Rendering.Snapshot.Capture(gl, fb.X, fb.Y, (w, h) => { app.RenderScene(w, h); imgui.Render(); }, cli[1]);
+        window.Close();
+        return;
+    }
+    app.RenderScene(fb.X, fb.Y);
+    app.DrawUi();
+    imgui.Render();
+};
+
+window.FramebufferResize += size => gl.Viewport(size);
+
+window.Closing += () =>
+{
+    app.Dispose();
+    imgui.Dispose();
+    input.Dispose();
+    gl.Dispose();
+};
+
+window.Run();

@@ -1,0 +1,10 @@
+bin/
+obj/
+.vs/
+*.user
+viewer_settings.json
+pak_keys.json
+out/
+imgui.ini
+pet_settings.json
+*.png

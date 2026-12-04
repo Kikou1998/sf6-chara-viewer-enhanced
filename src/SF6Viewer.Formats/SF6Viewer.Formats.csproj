@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- Trimmed from alphazolam/RE_RSZ rszsf6.json: only the app.CostumeMaterialData types (costume color presets) -->
+    <EmbeddedResource Include="Rsz/rsz_sf6_costume.json" LogicalName="rsz_sf6_costume.json" />
+    <EmbeddedResource Include="Motion/motlist_patterns.txt" LogicalName="motlist_patterns.txt" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="BCnEncoder.Net" Version="2.1.0" />
+    <PackageReference Include="ZstdSharp.Port" Version="0.8.1" />
+  </ItemGroup>
+</Project>

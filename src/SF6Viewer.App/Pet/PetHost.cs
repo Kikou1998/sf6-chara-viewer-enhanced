@@ -1,0 +1,494 @@
+using System.Diagnostics;
+using System.Numerics;
+using System.Runtime.InteropServices;
+using System.Text.Json;
+using ImGuiNET;
+using SF6Viewer.App.Ui;
+using Silk.NET.Input;
+using Silk.NET.Maths;
+using Silk.NET.OpenGL;
+using Silk.NET.OpenGL.Extensions.ImGui;
+using Silk.NET.Windowing;
+
+namespace SF6Viewer.App.DesktopPet;
+
+/// <summary>Remembered between runs (pet_settings.json next to the program).</summary>
+public sealed class PetSettings
+{
+    public float Scale { get; set; } = 1f;
+    public int View { get; set; } = 2;          // 0 profile, 1 three-quarter, 2 as in the game
+    public bool Flip { get; set; }
+    public bool AutoActions { get; set; } = true;
+    /// <summary>Reacts to the desktop: a click anywhere else = attack, W/D held = walk forward, S/A held = walk back</summary>
+    public bool DesktopInput { get; set; } = true;
+    /// <summary>Frame (window) size relative to the character: more room for kicks and jumps without shrinking her.</summary>
+    public float FrameW { get; set; } = 1f;
+    public float FrameH { get; set; } = 1f;
+    /// <summary>Turn added to the chosen view (right-drag), radians</summary>
+    public float YawOffset { get; set; }
+    /// <summary>Camera zoom inside the frame (Ctrl+wheel); 1 = whole body fits</summary>
+    public float Zoom { get; set; } = 1f;
+    /// <summary>Character offset inside the frame (middle-drag or Shift+drag), in character heights</summary>
+    public float PanX { get; set; }
+    public float PanY { get; set; }
+    public int X { get; set; } = int.MinValue;
+    public int Y { get; set; } = int.MinValue;
+
+    private static string FilePath => Path.Combine(AppContext.BaseDirectory, "pet_settings.json");
+    public static PetSettings Load()
+    {
+        try { return JsonSerializer.Deserialize<PetSettings>(File.ReadAllText(FilePath)) ?? new(); }
+        catch { return new(); }
+    }
+    public void Save()
+    {
+        try { File.WriteAllText(FilePath, JsonSerializer.Serialize(this, new JsonSerializerOptions { WriteIndented = true })); }
+        catch { /* best effort */ }
+    }
+}
+
+/// <summary>
+/// Desktop pet: the character in a borderless, transparent, always-on-top window.
+/// Empty pixels let clicks through to the desktop; on the character: drag = move, click = attack,
+/// double-click = taunt, wheel = size, right-click = menu, right-drag = turn, middle-drag / Shift+drag = move inside the
+/// frame, Ctrl+wheel = zoom.
+/// Started with: --pet [character costume color] [--test out.png]
+/// </summary>
+public static class PetHost
+{
+    private const int BaseW = 460, BaseH = 620;
+    // Fighters stand side-on with their chest toward -X, so the camera swings to that side to see the face
+    private static readonly float[] ViewYaw = [0f, -0.6f, -1.25f];
+    private static bool _cjk;
+    private static string L(string zh, string en) => _cjk && Ui.Loc.Zh ? zh : en;
+
+    public static void Run(string[] cli)
+    {
+        var viewer = ViewerSettings.Load();
+        Ui.Loc.Set(viewer.Language);
+        int ch = viewer.LastCharacter, cos = viewer.LastCostume, col = viewer.LastColor;
+        if (cli.Length >= 4 && int.TryParse(cli[1], out var a) && int.TryParse(cli[2], out var b) && int.TryParse(cli[3], out var c))
+            (ch, cos, col) = (a, b, c);
+        int ti = Array.IndexOf(cli, "--test");
+        string? testOut = ti >= 0 && ti + 1 < cli.Length ? cli[ti + 1] : null;
+        string testAction = ti >= 0 && ti + 2 < cli.Length ? cli[ti + 2] : "attack";
+
+        var ps = PetSettings.Load();
+        if (testOut is not null && ti + 3 < cli.Length) { ps.View = int.Parse(cli[ti + 3]); ps.Flip = ti + 4 < cli.Length && cli[ti + 4] == "flip"; }
+        ps.Scale = Math.Clamp(ps.Scale, 0.4f, 2.5f);
+        ps.FrameW = Math.Clamp(ps.FrameW, MinFrameW, MaxFrameW);
+        ps.FrameH = Math.Clamp(ps.FrameH, MinFrameH, MaxFrameH);
+        var size = WindowSize(ps);
+        var work = WorkArea();
+        var pos = ps.X == int.MinValue ? new Vector2D<int>(work.Right - size.X - 40, work.Bottom - size.Y) : new Vector2D<int>(ps.X, ps.Y);
+        pos = ClampToScreen(pos, size);
+
+        var options = WindowOptions.Default with
+        {
+            IsVisible = testOut is null,
+            Size = size,
+            Position = pos,
+            Title = "SF6 Desktop Pet",
+            WindowBorder = WindowBorder.Hidden,
+            TransparentFramebuffer = true,
+            TopMost = true,
+            VSync = true,
+            API = new GraphicsAPI(ContextAPI.OpenGL, ContextProfile.Core, ContextFlags.ForwardCompatible, new APIVersion(3, 3)),
+        };
+
+        using var window = Window.Create(options);
+        GL gl = null!;
+        IInputContext input = null!;
+        ImGuiController imgui = null!;
+        ViewerApp app = null!;
+        PetAnimator? pet = null;
+        nint hwnd = 0;
+        bool passthrough = false, dragging = false, moved = false, openMenu = false, menuOpen = false, pendingClick = false;
+        POINT dragStart = default;
+        // View drags: 1 = turn (right button), 2 = pan (middle button or Shift+left)
+        int viewDrag = 0; bool viewMoved = false; POINT viewLast = default;
+        Vector2D<int> winStart = default;
+        var clock = Stopwatch.StartNew();
+        double lastClick = -1;
+        bool prevLeft = false;
+        double testStart = -1;
+
+        void SavePlacement()
+        {
+            ps.X = window.Position.X; ps.Y = window.Position.Y;
+            if (pet is not null) ps.AutoActions = pet.AutoActions;
+            if (testOut is null) ps.Save();
+        }
+
+        void ApplySize()
+        {
+            var old = window.Size;
+            var n = WindowSize(ps);
+            var p = window.Position;
+            window.Size = n;
+            // Keep the feet where they were, but never leave the screen
+            window.Position = ClampToScreen(new Vector2D<int>(p.X + (old.X - n.X) / 2, p.Y + (old.Y - n.Y)), n);
+            SavePlacement();
+        }
+
+        void Resize(float scale)
+        {
+            ps.Scale = Math.Clamp(scale, 0.4f, 2.5f);
+            ApplySize();
+        }
+
+        void SetFrame(float w, float h)
+        {
+            ps.FrameW = Math.Clamp(w, MinFrameW, MaxFrameW);
+            ps.FrameH = Math.Clamp(h, MinFrameH, MaxFrameH);
+            ApplySize();
+        }
+
+        void SetPassthrough(bool on)
+        {
+            if (hwnd == 0 || on == passthrough) return;
+            passthrough = on;
+            long ex = GetWindowLongPtr(hwnd, GWL_EXSTYLE);
+            ex = on ? ex | WS_EX_TRANSPARENT : ex & ~WS_EX_TRANSPARENT;
+            SetWindowLongPtr(hwnd, GWL_EXSTYLE, (nint)ex);
+        }
+
+        window.Load += () =>
+        {
+            gl = window.CreateOpenGL();
+            input = window.CreateInput();
+            imgui = new ImGuiController(gl, window, input, ConfigureImGui);
+            app = new ViewerApp(gl, (ch, cos, col), petMode: true);
+
+            if (window.Native?.Win32 is { } w32 && testOut is null)
+            {
+                hwnd = w32.Hwnd;
+                // Layered once (as GLFW does for mouse passthrough); click-through is then just WS_EX_TRANSPARENT on/off
+                long ex = GetWindowLongPtr(hwnd, GWL_EXSTYLE);
+                SetWindowLongPtr(hwnd, GWL_EXSTYLE, (nint)(ex | WS_EX_LAYERED));
+                SetLayeredWindowAttributes(hwnd, 0, 0, 0);
+            }
+
+            foreach (var mouse in input.Mice)
+            {
+                mouse.MouseDown += (_, btn) =>
+                {
+                    if (ImGui.GetIO().WantCaptureMouse) return;
+                    bool shift = (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;
+                    if (btn == MouseButton.Right || btn == MouseButton.Middle || (btn == MouseButton.Left && shift))
+                    {
+                        viewDrag = btn == MouseButton.Right ? 1 : 2; viewMoved = false;
+                        GetCursorPos(out viewLast);
+                        return;
+                    }
+                    if (btn != MouseButton.Left) return;
+                    dragging = true; moved = false;
+                    GetCursorPos(out dragStart);
+                    winStart = window.Position;
+                };
+                mouse.MouseUp += (_, btn) =>
+                {
+                    if (viewDrag != 0 && (viewDrag == 1 ? btn == MouseButton.Right : btn != MouseButton.Right))
+                    {
+                        bool wasTurn = viewDrag == 1;
+                        viewDrag = 0;
+                        if (viewMoved) { SavePlacement(); return; }
+                        if (wasTurn && !ImGui.GetIO().WantCaptureMouse) openMenu = true;   // a right click without dragging opens the menu
+                        return;
+                    }
+                    if (btn == MouseButton.Left && dragging)
+                    {
+                        dragging = false;
+                        if (moved) { SavePlacement(); return; }
+                        double now = clock.Elapsed.TotalSeconds;
+                        if (now - lastClick < 0.3) { pendingClick = false; lastClick = -1; pet?.Play(PetAction.Taunt); }
+                        else { pendingClick = true; lastClick = now; }
+                    }
+                    else if (btn == MouseButton.Right && !ImGui.GetIO().WantCaptureMouse) openMenu = true;
+                };
+                mouse.Scroll += (_, wheel) =>
+                {
+                    if (ImGui.GetIO().WantCaptureMouse || wheel.Y == 0) return;
+                    if ((GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0)
+                    {
+                        ps.Zoom = Math.Clamp(ps.Zoom * (wheel.Y > 0 ? 1.1f : 1 / 1.1f), 0.5f, 4f);   // zoom inside the frame
+                        SavePlacement();
+                    }
+                    else Resize(ps.Scale * (wheel.Y > 0 ? 1.1f : 1 / 1.1f));
+                };
+            }
+        };
+
+        window.Render += dt =>
+        {
+            app.Update();
+            if (pet is null && app.HasModel && app.Vfs is not null)
+            {
+                pet = new PetAnimator(app.Vfs, app.Character) { AutoActions = ps.AutoActions && testOut is null };
+                app.Pet = pet;
+            }
+            double now = clock.Elapsed.TotalSeconds;
+
+            // Dragging: follow the cursor in screen coordinates (the window moves under it)
+            if (dragging)
+            {
+                if ((GetAsyncKeyState(VK_LBUTTON) & 0x8000) == 0) { dragging = false; if (moved) SavePlacement(); }
+                else if (GetCursorPos(out var cur))
+                {
+                    int dx = cur.X - dragStart.X, dy = cur.Y - dragStart.Y;
+                    if (!moved && dx * dx + dy * dy > 16) { moved = true; pendingClick = false; }
+                    if (moved) window.Position = ClampToScreen(new Vector2D<int>(winStart.X + dx, winStart.Y + dy), window.Size);
+                }
+            }
+            // Turning / panning the view
+            if (viewDrag != 0)
+            {
+                int vk = viewDrag == 1 ? VK_RBUTTON : ((GetAsyncKeyState(VK_MBUTTON) & 0x8000) != 0 ? VK_MBUTTON : VK_LBUTTON);
+                if ((GetAsyncKeyState(vk) & 0x8000) == 0) { viewDrag = 0; if (viewMoved) SavePlacement(); }
+                else if (GetCursorPos(out var cur))
+                {
+                    int dx = cur.X - viewLast.X, dy = cur.Y - viewLast.Y;
+                    if (dx != 0 || dy != 0)
+                    {
+                        viewMoved = true;
+                        viewLast = cur;
+                        float hgt = Math.Max(1, window.Size.Y);
+                        if (viewDrag == 1) ps.YawOffset -= dx * 0.01f * (ps.Flip ? -1 : 1);
+                        else
+                        {
+                            // One window height = the visible height (2 x 0.705 x frame height character heights, over the zoom)
+                            float perPx = 2f * 0.705f * ps.FrameH / ps.Zoom / hgt;
+                            ps.PanX += dx * perPx; ps.PanY -= dy * perPx;
+                        }
+                    }
+                }
+            }
+            if (pendingClick && now - lastClick >= 0.3) { pendingClick = false; pet?.PlayRandomAttack(); }
+
+            // Desktop input (read globally, so it works while another program has the focus): a left click that
+            // goes through to the desktop or another window = attack; W/D held = walk forward, S/A held = walk back
+            bool leftDown = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
+            if (pet is not null && testOut is null)
+            {
+                if (ps.DesktopInput && leftDown && !prevLeft && passthrough && !pet.IsBusy) pet.PlayRandomAttack();
+                bool Key(int vk) => (GetAsyncKeyState(vk) & 0x8000) != 0;
+                bool fwd = ps.DesktopInput && (Key('W') || Key('D')), back = ps.DesktopInput && (Key('S') || Key('A'));
+                pet.Walk = fwd == back ? 0 : fwd ? 1 : -1;
+            }
+            prevLeft = leftDown;
+
+            var fb = window.FramebufferSize;
+            FrameCamera(app, ps, fb);
+
+            // Click-through: only the character's own pixels (and the open menu) take the mouse
+            if (hwnd != 0 && GetCursorPos(out var pt))
+            {
+                var cp = pt;
+                ScreenToClient(hwnd, ref cp);
+                float sx = window.Size.X > 0 ? fb.X / (float)window.Size.X : 1, sy = window.Size.Y > 0 ? fb.Y / (float)window.Size.Y : 1;
+                int px = (int)(cp.X * sx), py = (int)(cp.Y * sy);
+                bool inside = px >= 0 && py >= 0 && px < fb.X && py < fb.Y;
+                bool onModel = inside && app.HasModel && app.CoverageAt(px, fb.Y - 1 - py, 3) > 0.1f;
+                bool onUi = inside && (menuOpen || !app.HasModel);
+                SetPassthrough(!(onModel || onUi || dragging || viewDrag != 0));
+            }
+
+            imgui.Update((float)dt);
+            app.RenderScene(fb.X, fb.Y);
+            DrawUi(app, pet, ps, window, ref openMenu, out menuOpen, Resize, SetFrame, SavePlacement);
+            imgui.Render();
+
+            if (testOut is not null)
+            {
+                if (pet is null || pet.IsLoading) return;
+                if (testStart < 0) { testStart = now; if (testAction is "walkf" or "walkb") pet.Walk = testAction == "walkf" ? 1 : -1; else if (Enum.TryParse<PetAction>(testAction, true, out var ta)) pet.Play(ta); Console.WriteLine($"taunts {pet.Count(PetAction.Taunt)}, attacks {pet.Count(PetAction.Attack)}, specials {pet.Count(PetAction.Special)}, wins {pet.Count(PetAction.Win)}"); }
+                if (now - testStart < 0.35) return;
+                Console.WriteLine("playing " + pet.CurrentName);
+                Rendering.Snapshot.Capture(gl, fb.X, fb.Y, (w, h) => app.RenderScene(w, h), testOut);
+                Console.WriteLine($"coverage at center {app.CoverageAt(fb.X / 2, fb.Y / 2, 2):F2}, at corner {app.CoverageAt(2, fb.Y - 3, 2):F2}");
+                window.Close();
+            }
+        };
+
+        window.Closing += () =>
+        {
+            SavePlacement();
+            app.Dispose();
+            imgui.Dispose();
+            input.Dispose();
+            gl.Dispose();
+        };
+
+        window.Run();
+    }
+
+    /// <summary>Whole body in the window, seen from the chosen angle, with room for kicks and taunts.</summary>
+    private static void FrameCamera(ViewerApp app, PetSettings ps, Vector2D<int> fb)
+    {
+        var (mn, mx) = app.Bounds;
+        if (mx.Y <= mn.Y) return;
+        var cam = app.Camera;
+        float h = mx.Y - mn.Y;
+        // Feet just above the bottom edge, a third of the height free above the head for jumps (at frame height 1).
+        // A taller frame adds room above without changing the character's size on screen.
+        float half = h * 0.705f * ps.FrameH;
+        cam.Target = new Vector3((mn.X + mx.X) * 0.5f, mn.Y - h * 0.06f + half, (mn.Z + mx.Z) * 0.5f);
+        cam.Pitch = 0.05f;
+        cam.Yaw = ViewYaw[Math.Clamp(ps.View, 0, 2)] + ps.YawOffset;
+        cam.Mirror = ps.Flip;
+        float zoom = Math.Clamp(ps.Zoom, 0.5f, 4f);
+        cam.Distance = half / zoom / MathF.Tan(cam.FovY * 0.5f);
+        // Pan: move the target against the drag, along the screen's right and up (screen right flips when mirrored)
+        var right = new Vector3(MathF.Cos(cam.Yaw), 0, -MathF.Sin(cam.Yaw)) * (ps.Flip ? -1 : 1);
+        cam.Target -= right * (ps.PanX * h) + Vector3.UnitY * (ps.PanY * h);
+    }
+
+    private static void DrawUi(ViewerApp app, PetAnimator? pet, PetSettings ps, IWindow window, ref bool openMenu, out bool menuOpen,
+        Action<float> resize, Action<float, float> setFrame, Action save)
+    {
+        var io = ImGui.GetIO();
+        if (!app.HasModel || pet is null)
+        {
+            ImGui.SetNextWindowPos(new Vector2(io.DisplaySize.X * 0.5f, io.DisplaySize.Y - 40), ImGuiCond.Always, new Vector2(0.5f, 1f));
+            ImGui.Begin("##loading", ImGuiWindowFlags.NoDecoration | ImGuiWindowFlags.AlwaysAutoResize | ImGuiWindowFlags.NoSavedSettings);
+            ImGui.Text(app.IsLoading || app.Vfs is not null ? L("載入中…", "Loading...") : app.Status);
+            if (!app.IsLoading && app.Vfs is null && ImGui.Button(L("關閉", "Close"))) window.Close();
+            ImGui.End();
+        }
+
+        if (openMenu) { ImGui.OpenPopup("petmenu"); openMenu = false; }
+        menuOpen = ImGui.BeginPopup("petmenu");
+        if (!menuOpen) return;
+
+        // While the menu is open, outline the frame so its edges (where the character gets cut off) are visible
+        ImGui.GetForegroundDrawList().AddRect(new Vector2(1, 1), io.DisplaySize - new Vector2(1, 1), 0x99FFFFFF, 0, ImDrawFlags.None, 2f);
+
+        ImGui.TextDisabled(L("拖曳：移動　點一下：攻擊", "Drag: move   Click: attack"));
+        ImGui.TextDisabled(L("點兩下：挑釁　滾輪：角色大小", "Double-click: taunt   Wheel: size"));
+        ImGui.TextDisabled(L("右鍵拖曳：旋轉　Ctrl+滾輪：縮放", "Right-drag: turn   Ctrl+wheel: zoom"));
+        ImGui.TextDisabled(L("中鍵或Shift+拖曳：在畫框內移動", "Middle-drag or Shift+drag: move in the frame"));
+        ImGui.TextDisabled(L("點其他地方：攻擊　按住W／S：前進／後退", "Click elsewhere: attack   Hold W/S: walk"));
+        ImGui.Separator();
+        if (pet is not null)
+        {
+            if (ImGui.MenuItem(L("挑釁", "Taunt"), null, false, pet.Count(PetAction.Taunt) > 0)) pet.Play(PetAction.Taunt);
+            if (ImGui.MenuItem(L("普通攻擊", "Attack"), null, false, pet.Count(PetAction.Attack) > 0)) pet.Play(PetAction.Attack);
+            if (ImGui.MenuItem(L("必殺技", "Special move"), null, false, pet.Count(PetAction.Special) > 0)) pet.Play(PetAction.Special);
+            if (ImGui.MenuItem(L("勝利姿勢", "Win pose"), null, false, pet.Count(PetAction.Win) > 0)) pet.Play(PetAction.Win);
+            if (pet.IsLoading) ImGui.TextDisabled(L("（動作載入中…）", "(loading motions...)"));
+            ImGui.Separator();
+            if (ImGui.MenuItem(L("自己隨機做動作", "Act on its own"), null, pet.AutoActions)) { pet.AutoActions = !pet.AutoActions; save(); }
+            if (ImGui.MenuItem(L("回應桌面點擊和按鍵", "React to desktop clicks and keys"), null, ps.DesktopInput)) { ps.DesktopInput = !ps.DesktopInput; save(); }
+        }
+        if (ImGui.MenuItem(L("頭髮／衣服物理", "Hair / cloth physics"), null, app.Physics)) app.Physics = !app.Physics;
+        if (ImGui.BeginMenu(L("視角", "View")))
+        {
+            string[] names = [L("側身", "Profile"), L("斜角", "Three-quarter"), L("遊戲視角", "As in the game")];
+            for (int i = 0; i < names.Length; i++)
+                if (ImGui.MenuItem(names[i], null, ps.View == i)) { ps.View = i; save(); }
+            ImGui.Separator();
+            if (ImGui.MenuItem(L("左右翻轉", "Mirror"), null, ps.Flip)) { ps.Flip = !ps.Flip; save(); }
+            ImGui.Separator();
+            if (ImGui.MenuItem(L("重設旋轉、位置、縮放", "Reset turn, position, zoom"))) { ps.YawOffset = 0; ps.Zoom = 1; ps.PanX = ps.PanY = 0; save(); }
+            ImGui.EndMenu();
+        }
+        if (ImGui.BeginMenu(L("大小", "Size")))
+        {
+            (string zh, string en, float s)[] sizes = [("小", "Small", 0.6f), ("中", "Medium", 0.8f), ("大", "Large", 1f), ("特大", "Extra large", 1.4f)];
+            foreach (var (zh, en, s) in sizes)
+                if (ImGui.MenuItem(L(zh, en), null, MathF.Abs(ps.Scale - s) < 0.05f)) resize(s);
+            ImGui.EndMenu();
+        }
+        if (ImGui.BeginMenu(L("畫框大小（被切到時調大）", "Frame size (if cut off)")))
+        {
+            void Row(string label, string id, float value, float step, Action<float> set)
+            {
+                ImGui.AlignTextToFramePadding();
+                ImGui.TextUnformatted(label);
+                ImGui.SameLine(70);
+                if (ImGui.Button("-##" + id, new Vector2(30, 0))) set(value - step);
+                ImGui.SameLine();
+                ImGui.TextUnformatted($"{value * 100:0}%");
+                ImGui.SameLine(160);
+                if (ImGui.Button("+##" + id, new Vector2(30, 0))) set(value + step);
+            }
+            Row(L("寬度", "Width"), "w", ps.FrameW, 0.1f, v => setFrame(v, ps.FrameH));
+            Row(L("高度", "Height"), "h", ps.FrameH, 0.1f, v => setFrame(ps.FrameW, v));
+            ImGui.TextDisabled(L("角色大小不變，只改畫框", "The character keeps its size"));
+            if (ImGui.MenuItem(L("重設畫框", "Reset frame"))) setFrame(1, 1);
+            ImGui.EndMenu();
+        }
+        ImGui.Separator();
+        if (ImGui.MenuItem(L("關閉桌寵", "Close pet"))) window.Close();
+        ImGui.EndPopup();
+    }
+
+    /// <summary>Chinese menu text needs a CJK font; only the characters used are baked into the atlas.</summary>
+    private static unsafe void ConfigureImGui()
+    {
+        var io = ImGui.GetIO();
+        io.NativePtr->IniFilename = null;
+        var fonts = Environment.GetFolderPath(Environment.SpecialFolder.Fonts);
+        var font = new[] { "msjh.ttc", "msyh.ttc", "mingliu.ttc" }.Select(f => Path.Combine(fonts, f)).FirstOrDefault(File.Exists);
+        if (font is null) return;
+        const string text = "右鍵旋轉縮放或在框內位置重設、載入中…關閉拖曳：移動　點一下攻擊兩挑釁滾輪大小普通必殺技勝利姿勢（動作）自己隨機做頭髮／衣服物理視角側身斜角遊戲左右翻轉中特桌寵畫框被切到時調寬度高重設色不變只改其他地方前進後退回應桌面擊和按住WS";
+        var builder = new ImFontGlyphRangesBuilderPtr(ImGuiNative.ImFontGlyphRangesBuilder_ImFontGlyphRangesBuilder());
+        builder.AddRanges(io.Fonts.GetGlyphRangesDefault());
+        builder.AddText(text);
+        builder.BuildRanges(out ImVector ranges);   // kept alive: the atlas is built after this returns
+        io.Fonts.AddFontFromFileTTF(font, 18f, null, ranges.Data);
+        _cjk = true;
+        ImGui.GetStyle().WindowRounding = 6;
+        ImGui.GetStyle().PopupRounding = 6;
+    }
+
+    // ------------------------------------------------------------------ Win32
+
+    [StructLayout(LayoutKind.Sequential)] private struct POINT { public int X, Y; }
+    [StructLayout(LayoutKind.Sequential)] private struct RECT { public int Left, Top, Right, Bottom; }
+
+    private const int GWL_EXSTYLE = -20;
+    private const long WS_EX_TRANSPARENT = 0x20, WS_EX_LAYERED = 0x80000;
+    private const int VK_LBUTTON = 0x01, VK_RBUTTON = 0x02, VK_MBUTTON = 0x04, VK_SHIFT = 0x10, VK_CONTROL = 0x11;
+
+    [DllImport("user32.dll")] private static extern bool GetCursorPos(out POINT p);
+    [DllImport("user32.dll")] private static extern bool ScreenToClient(nint hwnd, ref POINT p);
+    [DllImport("user32.dll")] private static extern short GetAsyncKeyState(int key);
+    [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW")] private static extern nint GetWindowLongPtrRaw(nint hwnd, int index);
+    [DllImport("user32.dll", EntryPoint = "SetWindowLongPtrW")] private static extern nint SetWindowLongPtr(nint hwnd, int index, nint value);
+    [DllImport("user32.dll")] private static extern bool SetLayeredWindowAttributes(nint hwnd, uint key, byte alpha, uint flags);
+    [DllImport("user32.dll")] private static extern bool SystemParametersInfoW(uint action, uint param, out RECT rect, uint winIni);
+    private static long GetWindowLongPtr(nint hwnd, int index) => GetWindowLongPtrRaw(hwnd, index);
+
+    private const float MinFrameW = 0.5f, MaxFrameW = 3f, MinFrameH = 0.6f, MaxFrameH = 2.5f;
+
+    private static Vector2D<int> WindowSize(PetSettings ps)
+    {
+        var work = WorkArea();
+        int w = (int)(BaseW * ps.Scale * ps.FrameW), h = (int)(BaseH * ps.Scale * ps.FrameH);
+        return new Vector2D<int>(Math.Min(w, work.Right - work.Left), Math.Min(h, work.Bottom - work.Top));
+    }
+
+    /// <summary>Keeps the whole frame inside the work area (no taskbar) of the monitor it is mostly on.</summary>
+    private static Vector2D<int> ClampToScreen(Vector2D<int> pos, Vector2D<int> size)
+    {
+        var center = new POINT { X = pos.X + size.X / 2, Y = pos.Y + size.Y / 2 };
+        var r = WorkArea();
+        var mon = MonitorFromPoint(center, 2 /* MONITOR_DEFAULTTONEAREST */);
+        var info = new MONITORINFO { cbSize = Marshal.SizeOf<MONITORINFO>() };
+        if (mon != 0 && GetMonitorInfoW(mon, ref info)) r = info.rcWork;
+        int x = Math.Max(r.Left, Math.Min(pos.X, r.Right - size.X));
+        int y = Math.Max(r.Top, Math.Min(pos.Y, r.Bottom - size.Y));
+        return new Vector2D<int>(x, y);
+    }
+
+    [StructLayout(LayoutKind.Sequential)] private struct MONITORINFO { public int cbSize; public RECT rcMonitor, rcWork; public uint dwFlags; }
+    [DllImport("user32.dll")] private static extern nint MonitorFromPoint(POINT pt, uint flags);
+    [DllImport("user32.dll")] private static extern bool GetMonitorInfoW(nint monitor, ref MONITORINFO info);
+
+    private static RECT WorkArea()
+    {
+        const uint SPI_GETWORKAREA = 0x30;
+        return SystemParametersInfoW(SPI_GETWORKAREA, 0, out var r, 0) ? r : new RECT { Left = 0, Top = 0, Right = 1920, Bottom = 1040 };
+    }
+}

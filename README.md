@@ -1,0 +1,127 @@
+# SF6 Mod Viewer
+
+A standalone 3D viewer for Street Fighter 6 costumes and mods. It reads the game's files the same way the game does, so you can see exactly what a mod will look like in game, without starting the game.
+
+**[中文說明在下面](#中文說明)**
+
+## Features
+
+- **Game-accurate file loading:** paks plus loose mod files. A loose file is used only when the game itself would use it (Fluffy Mod Manager invalidates pak entries; REFramework's LooseFileLoader is detected automatically).
+- **Every fighter, costume and in-game color (1-10):** color presets are applied from the game's own `cmd_NNN.user.2` files.
+- **PBR rendering:**
+  - Shadows, ambient occlusion, bloom and filmic tone mapping.
+  - Skin with subsurface scattering, plus hair and eye shaders.
+- **Animations:** every motion list of the fighter.
+- **Physics:** hair, cloth and jiggle physics from the game's chain data, with body collisions.
+- **Desktop pet mode:**
+  - The fighter stands on your desktop: transparent, always on top.
+  - Click elsewhere and it attacks; hold W/S to walk.
+  - Drag to move it, right-drag to turn it, wheel to resize it.
+- **F5 reload:** after you install or edit a mod, only the changed files are re-read.
+- **UI language:** English and Traditional Chinese.
+
+## Requirements
+
+- Windows 10 or 11
+- [.NET 10 SDK](https://dotnet.microsoft.com/download)
+- Street Fighter 6 (Steam). The game folder is found automatically.
+
+## Running
+
+```
+dotnet run --project src/SF6Viewer.App
+```
+
+The window has four tabs: Character, Motion, Look and Tools.
+
+Mouse controls: left drag orbits, right drag pans, the wheel zooms.
+
+### Command line (for testing)
+
+```
+SF6Viewer.App --snapshot out.png <character> <costume> [yaw] [full|head|face] [color]
+SF6Viewer.App --pet <character> <costume> <color>
+dotnet run --project src/SF6Viewer.Cli -- paks "<game folder>"
+```
+
+## Project structure
+
+- `src/SF6Viewer.Formats`: RE Engine formats (pak, VFS, tex, mesh, mdf2, motlist, chain, RSZ user files). It has no GPU dependency.
+- `src/SF6Viewer.App`: the viewer and the desktop pet (Silk.NET OpenGL and ImGui.NET).
+- `src/SF6Viewer.Cli`: command-line tools for checking the parsers.
+
+### pak_keys.json (only needed if the pak entry table is encrypted)
+
+Put the public modulus and exponent from Ekey/REE.PAK.Tool's `PakCipher` (little-endian hex) in `pak_keys.json` next to the executable:
+
+```json
+{ "modulus": "...", "exponent": "..." }
+```
+
+## License
+
+Copyright (C) 2026 maxhorng
+
+This program is free software. You can redistribute it and/or modify it under the terms of the **GNU General Public License v3.0** (see [LICENSE](LICENSE)). If you distribute this program or any work based on it, you must:
+
+- release the complete source code under the same license, and
+- keep this copyright notice.
+
+It must not be turned into a closed-source product.
+
+## Disclaimer
+
+This is an unofficial fan-made tool. It is not affiliated with, endorsed by or sponsored by Capcom.
+
+- *Street Fighter* and all related names, characters and assets are trademarks and copyrights of Capcom Co., Ltd.
+- This repository contains **no game files**. The viewer reads the copy of the game installed on your own computer.
+- Mods belong to their own authors.
+
+---
+
+## 中文說明
+
+《快打旋風 6》（Street Fighter 6）的服裝和模組 3D 檢視器。它讀取遊戲檔案的方式跟遊戲完全一樣，所以不用開遊戲，就能看到模組在遊戲裡實際的樣子。
+
+### 功能
+
+- **跟遊戲一樣讀檔：** 讀遊戲封包和模組檔，只有遊戲本身會讀的模組檔才會被採用。支援 Fluffy Mod Manager，也會自動偵測 REFramework 的設定。
+- **所有角色、服裝和遊戲內顏色 1 到 10：** 配色直接採用遊戲自己的配色檔。
+- **擬真算圖：**
+  - 陰影、環境光遮蔽、光暈、電影色調。
+  - 皮膚次表面散射，以及頭髮和眼睛的著色。
+- **動作：** 可播放角色所有的動作清單。
+- **物理：** 頭髮、衣服、晃動物理採用遊戲的物理資料，並會跟身體碰撞。
+- **桌寵模式：**
+  - 角色站在桌面上，背景透明、永遠在最上層。
+  - 點其他地方它會出招，按住 W／S 可以前進、後退。
+  - 可以拖曳移動、右鍵拖曳旋轉、滾輪調大小。
+- **F5 重新載入：** 裝好或改了模組，按一下就更新。
+- **介面語言：** 繁體中文和英文。
+
+### 執行
+
+需要 Windows 10/11、[.NET 10 SDK](https://dotnet.microsoft.com/download)，以及 Steam 版快打旋風 6（遊戲資料夾會自動找到）。
+
+```
+dotnet run --project src/SF6Viewer.App
+```
+
+### 授權
+
+Copyright (C) 2026 maxhorng
+
+本程式以 **GNU 通用公共授權條款第 3 版（GPL-3.0）** 發佈，詳見 [LICENSE](LICENSE)。任何人散布本程式或以本程式為基礎的作品時，都必須：
+
+- 以相同授權公開完整原始碼；
+- 保留本版權聲明。
+
+不得把本程式改成閉源產品。
+
+### 免責聲明
+
+本工具是非官方的玩家自製工具，與 Capcom 沒有任何關係，也未獲 Capcom 認可或贊助。
+
+- 《快打旋風》及所有相關名稱、角色與素材，都是 Capcom 的商標和著作。
+- 本倉庫**不含任何遊戲檔案**，程式只讀取你自己電腦上安裝的遊戲。
+- 模組的著作權屬於各模組作者。

@@ -1,0 +1,56 @@
+using System.Text.Json;
+
+namespace SF6Viewer.App.Ui;
+
+public sealed class ViewerSettings
+{
+    public string GameRoot { get; set; } = "";
+    /// <summary>"auto", "zh" or "en"</summary>
+    public string Language { get; set; } = "auto";
+    public string LastTexPath { get; set; } = "";
+    public string LastManualMesh { get; set; } = "";
+    public int LastCharacter { get; set; } = 1;
+    public int LastCostume { get; set; } = 1;
+    public int LastColor { get; set; } = 1;   // -1 = no tint
+    public float AmbientIntensity { get; set; } = 0.35f;
+    public float LightYaw { get; set; } = 0.6f;
+    public float LightPitch { get; set; } = 0.8f;
+    public bool Wireframe { get; set; }
+    public bool NormalMaps { get; set; } = true;
+    public int ViewMode { get; set; }
+    public int MaxTextureSize { get; set; } = 4096;
+    public float Specular { get; set; } = 1f;
+    public float RoughnessScale { get; set; } = 1f;
+    public float SkinBump { get; set; } = 0.5f;
+    public bool Physics { get; set; } = true;
+    public bool Shadows { get; set; } = true;
+    public bool PostEffects { get; set; } = true;
+    public bool AmbientOcclusion { get; set; } = true;
+    public float AoStrength { get; set; } = 0.7f;
+    public float Bloom { get; set; } = 0.15f;
+    public float Exposure { get; set; } = 1f;
+    public float Vignette { get; set; } = 0.3f;
+    public int Tonemap { get; set; }
+    public float PhysicsAmount { get; set; } = 1f;
+    public float PhysicsGravityScale { get; set; } = 1f;
+    /// <summary>Key-light yaw relative to the camera when the desktop pet was launched, so the pet is lit as the viewer looked</summary>
+    public float? PetLightRelYaw { get; set; }
+
+    private static string FilePath => Path.Combine(AppContext.BaseDirectory, "viewer_settings.json");
+
+    public static ViewerSettings Load()
+    {
+        try { return JsonSerializer.Deserialize<ViewerSettings>(File.ReadAllText(FilePath)) ?? new(); }
+        catch { return new(); }
+    }
+
+    /// <summary>The desktop pet reads the viewer's settings but never writes them.</summary>
+    [System.Text.Json.Serialization.JsonIgnore] public bool ReadOnly { get; set; }
+
+    public void Save()
+    {
+        if (ReadOnly) return;
+        try { File.WriteAllText(FilePath, JsonSerializer.Serialize(this, new JsonSerializerOptions { WriteIndented = true })); }
+        catch { /* best effort */ }
+    }
+}

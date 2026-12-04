@@ -1,0 +1,545 @@
+{
+ "123a0e06": {
+  "name": "app.CostumeMaterialData.CustomizeColorData",
+  "fields": [
+   {
+    "name": "Enable",
+    "type": "Bool",
+    "size": 1,
+    "align": 1,
+    "array": false
+   },
+   {
+    "name": "Color",
+    "type": "Color",
+    "size": 4,
+    "align": 4,
+    "array": false
+   },
+   {
+    "name": "Option",
+    "type": "Object",
+    "size": 4,
+    "align": 4,
+    "array": false
+   }
+  ]
+ },
+ "16461b0": {
+  "name": "app.CostumeMaterialData.FreeFloatData",
+  "fields": [
+   {
+    "name": "Enable",
+    "type": "Bool",
+    "size": 1,
+    "align": 1,
+    "array": false
+   },
+   {
+    "name": "_Value",
+    "type": "F32",
+    "size": 4,
+    "align": 4,
+    "array": false
+   }
+  ]
+ },
+ "2be05b29": {
+  "name": "app.CostumeMaterialData.ClusterData[]",
+  "fields": []
+ },
+ "2c5538dd": {
+  "name": "app.CostumeMaterialData.MetalnessData",
+  "fields": [
+   {
+    "name": "Enable",
+    "type": "Bool",
+    "size": 1,
+    "align": 1,
+    "array": false
+   },
+   {
+    "name": "_Value",
+    "type": "F32",
+    "size": 4,
+    "align": 4,
+    "array": false
+   }
+  ]
+ },
+ "31ec2a4f": {
+  "name": "app.CostumeMaterialData.FloatData_Base",
+  "fields": [
+   {
+    "name": "Enable",
+    "type": "Bool",
+    "size": 1,
+    "align": 1,
+    "array": false
+   }
+  ]
+ },
+ "5c0e17fd": {
+  "name": "app.CostumeMaterialData.ePartsType",
+  "fields": [
+   {
+    "name": "value__",
+    "type": "S32",
+    "size": 4,
+    "align": 4,
+    "array": false
+   }
+  ]
+ },
+ "6785d3d6": {
+  "name": "app.CostumeMaterialData",
+  "fields": [
+   {
+    "name": "Parts",
+    "type": "Object",
+    "size": 4,
+    "align": 4,
+    "array": true
+   }
+  ]
+ },
+ "739a9342": {
+  "name": "app.CostumeMaterialData.ShellFurColor",
+  "fields": [
+   {
+    "name": "Fur_ColorFront",
+    "type": "Object",
+    "size": 4,
+    "align": 4,
+    "array": false
+   },
+   {
+    "name": "Fur_ColorDeep",
+    "type": "Object",
+    "size": 4,
+    "align": 4,
+    "array": false
+   },
+   {
+    "name": "Velvet_RimLightPow",
+    "type": "Object",
+    "size": 4,
+    "align": 4,
+    "array": false
+   },
+   {
+    "name": "Velvet_ShadingIntensity",
+    "type": "Object",
+    "size": 4,
+    "align": 4,
+    "array": false
+   },
+   {
+    "name": "Velvet_RimLightIntensity",
+    "type": "Object",
+    "size": 4,
+    "align": 4,
+    "array": false
+   }
+  ]
+ },
+ "77577f78": {
+  "name": "app.CostumeMaterialData.ColorData",
+  "fields": [
+   {
+    "name": "Enable",
+    "type": "Bool",
+    "size": 1,
+    "align": 1,
+    "array": false
+   },
+   {
+    "name": "Value",
+    "type": "Color",
+    "size": 4,
+    "align": 4,
+    "array": false
+   }
+  ]
+ },
+ "7fb59d14": {
+  "name": "app.CostumeMaterialData.Hair",
+  "fields": [
+   {
+    "name": "OcclutionColor",
+    "type": "Object",
+    "size": 4,
+    "align": 4,
+    "array": false
+   },
+   {
+    "name": "PrimalySpecularColor",
+    "type": "Object",
+    "size": 4,
+    "align": 4,
+    "array": false
+   },
+   {
+    "name": "SecondarySpecularColor",
+    "type": "Object",
+    "size": 4,
+    "align": 4,
+    "array": false
+   },
+   {
+    "name": "PrimalyColorOffset",
+    "type": "Object",
+    "size": 4,
+    "align": 4,
+    "array": false
+   },
+   {
+    "name": "SecondaryColorOffset",
+    "type": "Object",
+    "size": 4,
+    "align": 4,
+    "array": false
+   },
+   {
+    "name": "RimLight_Color",
+    "type": "Object",
+    "size": 4,
+    "align": 4,
+    "array": false
+   },
+   {
+    "name": "SpecularIntensity",
+    "type": "Object",
+    "size": 4,
+    "align": 4,
+    "array": false
+   },
+   {
+    "name": "PrimalySpec_Sharpness",
+    "type": "Object",
+    "size": 4,
+    "align": 4,
+    "array": false
+   },
+   {
+    "name": "SecondSpec_Sharpness",
+    "type": "Object",
+    "size": 4,
+    "align": 4,
+    "array": false
+   }
+  ]
+ },
+ "87bc25ed": {
+  "name": "app.CostumeMaterialData.Stitch",
+  "fields": [
+   {
+    "name": "Stitch_A_AOColor",
+    "type": "Object",
+    "size": 4,
+    "align": 4,
+    "array": false
+   },
+   {
+    "name": "Stitch_B_AOColor",
+    "type": "Object",
+    "size": 4,
+    "align": 4,
+    "array": false
+   }
+  ]
+ },
+ "94d441c4": {
+  "name": "app.CostumeMaterialData.ePartsTypeX",
+  "fields": [
+   {
+    "name": "value__",
+    "type": "S32",
+    "size": 4,
+    "align": 4,
+    "array": false
+   }
+  ]
+ },
+ "982fbf08": {
+  "name": "app.CostumeMaterialData.RoughnessData",
+  "fields": [
+   {
+    "name": "Enable",
+    "type": "Bool",
+    "size": 1,
+    "align": 1,
+    "array": false
+   },
+   {
+    "name": "_Value",
+    "type": "F32",
+    "size": 4,
+    "align": 4,
+    "array": false
+   }
+  ]
+ },
+ "9884bad0": {
+  "name": "app.CostumeMaterialData.Float4Data_Base",
+  "fields": [
+   {
+    "name": "Enable",
+    "type": "Bool",
+    "size": 1,
+    "align": 1,
+    "array": false
+   }
+  ]
+ },
+ "9d1c5550": {
+  "name": "app.CostumeMaterialData.Float4Data_Offset",
+  "fields": [
+   {
+    "name": "Enable",
+    "type": "Bool",
+    "size": 1,
+    "align": 1,
+    "array": false
+   },
+   {
+    "name": "_ValueX",
+    "type": "F32",
+    "size": 4,
+    "align": 4,
+    "array": false
+   },
+   {
+    "name": "_ValueY",
+    "type": "F32",
+    "size": 4,
+    "align": 4,
+    "array": false
+   },
+   {
+    "name": "_ValueZ",
+    "type": "F32",
+    "size": 4,
+    "align": 4,
+    "array": false
+   },
+   {
+    "name": "_ValueW",
+    "type": "F32",
+    "size": 4,
+    "align": 4,
+    "array": false
+   }
+  ]
+ },
+ "9e32f1f4": {
+  "name": "app.CostumeMaterialData.MaterialData",
+  "fields": [
+   {
+    "name": "Type",
+    "type": "S32",
+    "size": 4,
+    "align": 4,
+    "array": false
+   },
+   {
+    "name": "Clusters",
+    "type": "Object",
+    "size": 4,
+    "align": 4,
+    "array": true
+   }
+  ]
+ },
+ "9f67268b": {
+  "name": "app.CostumeMaterialData.Cloth",
+  "fields": [
+   {
+    "name": "Cloth_DetailA_AOColor",
+    "type": "Object",
+    "size": 4,
+    "align": 4,
+    "array": false
+   },
+   {
+    "name": "ClothAniso_PrimalySpecularColor",
+    "type": "Object",
+    "size": 4,
+    "align": 4,
+    "array": false
+   },
+   {
+    "name": "FakeCloth_Color",
+    "type": "Object",
+    "size": 4,
+    "align": 4,
+    "array": false
+   },
+   {
+    "name": "ClothFur_Color",
+    "type": "Object",
+    "size": 4,
+    "align": 4,
+    "array": false
+   }
+  ]
+ },
+ "ac2691c9": {
+  "name": "app.CostumeMaterialData.CustomizeColorData.ColorOption",
+  "fields": [
+   {
+    "name": "BlendRate",
+    "type": "Object",
+    "size": 4,
+    "align": 4,
+    "array": false
+   },
+   {
+    "name": "Roughness",
+    "type": "Object",
+    "size": 4,
+    "align": 4,
+    "array": false
+   },
+   {
+    "name": "Metalness",
+    "type": "Object",
+    "size": 4,
+    "align": 4,
+    "array": false
+   }
+  ]
+ },
+ "b7cfcbed": {
+  "name": "app.CostumeMaterialData.EmissiveData",
+  "fields": [
+   {
+    "name": "Enable",
+    "type": "Bool",
+    "size": 1,
+    "align": 1,
+    "array": false
+   },
+   {
+    "name": "_Value",
+    "type": "F32",
+    "size": 4,
+    "align": 4,
+    "array": false
+   }
+  ]
+ },
+ "bb615a81": {
+  "name": "app.CostumeMaterialData.CustomizeColorData[]",
+  "fields": []
+ },
+ "c478f7bb": {
+  "name": "app.CostumeMaterialData.MaterialData[]",
+  "fields": []
+ },
+ "d01d4c14": {
+  "name": "app.CostumeMaterialData.ClusterData",
+  "fields": [
+   {
+    "name": "Name",
+    "type": "String",
+    "size": 4,
+    "align": 4,
+    "array": false
+   },
+   {
+    "name": "CustomizeColors",
+    "type": "Object",
+    "size": 4,
+    "align": 4,
+    "array": true
+   },
+   {
+    "name": "Emissive",
+    "type": "Object",
+    "size": 4,
+    "align": 4,
+    "array": false
+   },
+   {
+    "name": "Body",
+    "type": "Object",
+    "size": 4,
+    "align": 4,
+    "array": false
+   }
+  ]
+ },
+ "e6b613fb": {
+  "name": "app.CostumeMaterialData.BodyData",
+  "fields": [
+   {
+    "name": "Cloth",
+    "type": "Object",
+    "size": 4,
+    "align": 4,
+    "array": false
+   },
+   {
+    "name": "Stitch",
+    "type": "Object",
+    "size": 4,
+    "align": 4,
+    "array": false
+   },
+   {
+    "name": "Hair",
+    "type": "Object",
+    "size": 4,
+    "align": 4,
+    "array": false
+   }
+  ]
+ },
+ "e848e610": {
+  "name": "app.CostumeMaterialData.ePartsTypeX[]",
+  "fields": []
+ },
+ "f088a6b0": {
+  "name": "app.CostumeMaterialData.ePartsType[]",
+  "fields": []
+ },
+ "f3356698": {
+  "name": "app.CostumeMaterialData.FloatData",
+  "fields": [
+   {
+    "name": "Enable",
+    "type": "Bool",
+    "size": 1,
+    "align": 1,
+    "array": false
+   },
+   {
+    "name": "_Value",
+    "type": "F32",
+    "size": 4,
+    "align": 4,
+    "array": false
+   }
+  ]
+ },
+ "f4f30deb": {
+  "name": "app.CostumeMaterialData.VelvetData",
+  "fields": [
+   {
+    "name": "Enable",
+    "type": "Bool",
+    "size": 1,
+    "align": 1,
+    "array": false
+   },
+   {
+    "name": "_Value",
+    "type": "F32",
+    "size": 4,
+    "align": 4,
+    "array": false
+   }
+  ]
+ }
+}

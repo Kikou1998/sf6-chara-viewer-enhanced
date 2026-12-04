@@ -1,0 +1,314 @@
+using SF6Viewer.Formats.Physics;
+using System.Collections.Concurrent;
+using System.Numerics;
+using SF6Viewer.Formats.Mdf;
+using SF6Viewer.Formats.Mesh;
+using SF6Viewer.Formats.Rsz;
+using SF6Viewer.Formats.Tex;
+using SF6Viewer.Formats.Vfs;
+
+namespace SF6Viewer.App.Rendering;
+
+/// <param name="Tint">Costume colors (8 slots): xyz = linear color (0.5 = neutral), w = blend weight (0 = no tint). null = no color preset.</param>
+/// <param name="WholeTint">Hair materials with no CMASK: slot 0 tints the whole material</param>
+/// <param name="SoftAlpha">Hair: transparency is used as coverage (soft edges) instead of a hard cutoff</param>
+public sealed record CpuMaterial(string Name, string? AlbedoKey, string? NormalKey, string? AtosKey, bool TwoSided, bool AlphaTest, float AlphaRef,
+    bool Hidden = false, string? CmaskKey = null, string? Cmask2Key = null, Vector4[]? Tint = null, bool WholeTint = false, bool SoftAlpha = false,
+    SurfaceKind Surface = SurfaceKind.Opaque, float Metallic = 0, bool Skin = false, float RoughnessMul = 1, bool Eye = false, Vector3? BaseColor = null, float SpecMul = 1);
+
+/// <summary>Sheer = see-through cloth (ATOS red is opacity); Glass = mostly clear and glossy.</summary>
+public enum SurfaceKind { Opaque = 0, Sheer = 1, Glass = 2 }
+
+/// <summary>Parsed texture. Rgba is set for single-mip textures (decoded up front so the GPU can generate mipmaps).</summary>
+public sealed record LoadedTexture(TexFile Tex, byte[]? Rgba);
+
+public sealed class CpuPart
+{
+    public required string Label { get; init; }
+    public required string MeshPath { get; init; }
+    public required FileLocation Location { get; init; }
+    public required MeshData Mesh { get; init; }
+    public required List<CpuMaterial> Materials { get; init; }   // indexed by the mesh's material index
+    /// <summary>The game's physics settings for this part (hair / cloth strands, jiggle, collision shapes), if any.</summary>
+    public ChainFile? Chain { get; init; }
+    public string? ChainPath { get; init; }
+}
+
+public sealed class CpuModel
+{
+    public List<CpuPart> Parts { get; } = [];
+    /// <summary>Textures read in this load (key → data). Textures already on the GPU are not read again.</summary>
+    public Dictionary<string, LoadedTexture> NewTextures { get; } = [];
+    public List<string> Warnings { get; } = [];
+    public Vector3 BoundsMin = new(float.MaxValue), BoundsMax = new(float.MinValue);
+}
+
+/// <summary>
+/// Runs on a background thread: reads mesh, mdf2, and tex files and parses them into CPU data.
+/// Uploading to the GPU happens on the main thread (ModelRenderer.Apply).
+/// </summary>
+public static class ModelLoader
+{
+    private static readonly string[] AlbedoTypes = ["BaseDielectricMap", "BaseAnisoShiftMap", "BaseMetalMap", "BaseAlphaMap", "BaseColorMap"];
+    private static readonly string[] NormalTypes = ["NormalRoughnessCavityMap", "NormalRoughnessMap", "NormalRoughnessTranslucentMap"];
+    private static readonly string[] AtosTypes = ["AlphaTranslucentOcclusionSSSMap", "AlphaTranslucentOcclusionCavityMap"];
+
+    /// <summary>"esf004_001_02.mesh.230110883" → 2</summary>
+    private static int PartNumber(string meshPath)
+    {
+        var name = Path.GetFileName(meshPath);
+        var bits = name[..name.IndexOf('.')].Split('_');
+        return bits.Length >= 3 && int.TryParse(bits[2], out int n) ? n : -1;
+    }
+
+    /// <summary>
+    /// Skin gloss. The game layers detail maps whose roughness is a material property (vanilla 0.3; "oil skin" mods set
+    /// 0 - 0.1) and adds sweat (Sweat_Rate). Approximated as a multiplier on the NRRC roughness.
+    /// </summary>
+    /// <summary>The same part's material file from another costume of the character that covers the most of these material names.</summary>
+    private static (string path, List<MdfMaterial> mats)? FallbackMdf(GameFileSystem vfs, string mdfPath, IReadOnlyList<string> names)
+    {
+        var m = System.Text.RegularExpressions.Regex.Match(mdfPath.Replace('\\', '/'), @"esf(\d{3})/(\d{3})/(\d{2})/", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+        if (!m.Success) return null;
+        string ch = m.Groups[1].Value, own = m.Groups[2].Value, part = m.Groups[3].Value;
+        (string, List<MdfMaterial>)? best = null;
+        int bestHits = 0;
+        for (int c = 0; c <= 30; c++)
+        {
+            string cs = c.ToString("000");
+            if (cs == own) continue;
+            var path = $"natives/stm/product/model/esf/esf{ch}/{cs}/{part}/esf{ch}_{cs}_{part}_v00.mdf2.{Sf6Paths.Mdf2Version}";
+            byte[]? bytes;
+            try { bytes = vfs.ReadFile(path); } catch { continue; }
+            if (bytes is null) continue;
+            List<MdfMaterial> mats;
+            try { mats = Mdf2File.Read(bytes); } catch { continue; }
+            int hits = names.Count(n => mats.Any(x => x.Name == n));
+            if (hits > bestHits) { bestHits = hits; best = (path, mats); }
+        }
+        return best;
+    }
+
+    /// <summary>The material's BaseColor multiplies its albedo (Mai 003's satin robe: 0.65 gray); 1 = none</summary>
+    private static Vector3? BaseColorOf(MdfMaterial m)
+    {
+        if (!m.Properties.TryGetValue("BaseColor", out var c) || c.Length < 3) return null;
+        var v = Vector3.Clamp(new Vector3(c[0], c[1], c[2]), new Vector3(0.3f), Vector3.One);
+        return v == Vector3.One ? null : v;
+    }
+
+    /// <summary>Hair highlight strength from the material's PrimalySpecularColor (0.5 typical; Ryu's dark hair 0.12,
+    /// which otherwise reads as gray sheen)</summary>
+    private static float HairSpecular(MdfMaterial m)
+    {
+        if (!m.ShaderPath.Contains("Hair", StringComparison.OrdinalIgnoreCase)
+            || !m.Properties.TryGetValue("PrimalySpecularColor", out var c) || c.Length < 3) return 1;
+        return Math.Clamp(MathF.Max(c[0], MathF.Max(c[1], c[2])) / 0.5f, 0.2f, 1.2f);
+    }
+
+    private static float SkinRoughness(MdfMaterial m)
+    {
+        var detail = m.Properties.Where(p => p.Key.Contains("DetailMap", StringComparison.OrdinalIgnoreCase)
+                                             && p.Key.EndsWith("_Roughness", StringComparison.OrdinalIgnoreCase) && p.Value.Length > 0)
+                                 .Select(p => p.Value[0]).ToList();
+        if (detail.Count == 0) return 1;
+        float d = Math.Clamp(detail.Average(), 0, 1);
+        float mul = 0.5f + d;                                         // 0.3 → 0.8, 0 → 0.5
+        if (m.Properties.TryGetValue("Sweat_Rate", out var sw) && sw.Length > 0 && sw[0] > 0)
+            mul /= 1 + Math.Min(sw[0], 2) * 0.35f;                     // sweaty / oiled skin
+        return mul;
+    }
+
+    private static Vector3 ToLinear(Vector3 c)
+    {
+        static float L(float v) => v <= 0.04045f ? v / 12.92f : MathF.Pow((v + 0.055f) / 1.055f, 2.4f);
+        return new Vector3(L(c.X), L(c.Y), L(c.Z));
+    }
+
+    /// <summary>Key for a texture's GPU cache: file location plus timestamp. A changed loose file gets a new key and is reloaded automatically.</summary>
+    public static string TextureKey(FileLocation loc) => $"{loc.Container}|{loc.Path}|{loc.TimestampUtc.Ticks}";
+
+    /// <param name="presetPath">Color preset (cmd_NNN.user.2) path, or null for no tint</param>
+    public static CpuModel Load(GameFileSystem vfs, IReadOnlyList<CostumePart> parts, IReadOnlySet<string> gpuTextureKeys, string? presetPath = null)
+    {
+        var model = new CpuModel();
+        var texturesToRead = new ConcurrentDictionary<string, FileLocation>();
+
+        CostumeColorPreset? preset = null;
+        if (presetPath is not null)
+        {
+            try
+            {
+                if (vfs.ReadFile(presetPath) is { } bytes) preset = CostumeColorPreset.Read(bytes);
+                else model.Warnings.Add("Color preset not found: " + Path.GetFileName(presetPath));
+            }
+            catch (Exception ex) { model.Warnings.Add($"Color preset: {ex.Message}"); }
+        }
+
+        // Skin color: some bodies leave their skin slot disabled (Dee Jay 002) and take the head's skin color in game
+        ColorSlot? headSkin = null;
+        if (preset is not null)
+        {
+            var headSlots = preset.Find(0, "esf_Head00");
+            if (headSlots is null || !headSlots[0].Enabled)
+            {
+                var headPart = parts.FirstOrDefault(p => PartNumber(p.MeshPath) == 0 && p.SourcePresetPath is not null);
+                try { if (headPart is not null) headSlots = CostumeColorPreset.Read(vfs.ReadFile(headPart.SourcePresetPath!)!).Find(0, "esf_Head00"); } catch (Exception) { }
+            }
+            if (headSlots is not null && headSlots[0].Enabled) headSkin = headSlots[0];   // a disabled head slot 0 may be unused (A.K.I.: bright red)
+        }
+
+        foreach (var part in parts)
+        {
+            try
+            {
+                var meshBytes = vfs.ReadFile(part.MeshPath) ?? throw new FileNotFoundException(part.MeshPath);
+                var mesh = MeshFile.Read(meshBytes);
+
+                List<MdfMaterial> mdf = [];
+                var mdfPath = part.MdfPath ?? Sf6Paths.MdfForMesh(part.MeshPath);
+                if (vfs.ReadFile(mdfPath) is { } mdfBytes) mdf = Mdf2File.Read(mdfBytes);
+                // No material file (a mod that only ships the mesh, or a broken pak entry), or materials missing from it:
+                // borrow from the same part of the character's other costumes, the one that knows most of the names
+                var missing = mesh.MaterialNames.Where(n => mdf.All(x => x.Name != n)).ToHashSet();
+                if (missing.Count > 0 && FallbackMdf(vfs, mdfPath, mesh.MaterialNames) is { } fb)
+                {
+                    mdf.AddRange(fb.mats.Where(x => missing.Contains(x.Name)));
+                    model.Warnings.Add($"{part.Label}: {(mdf.Count == fb.mats.Count(x => missing.Contains(x.Name)) ? "no material file" : "materials missing")}, using {Path.GetFileName(fb.path)}");
+                }
+                else if (mdf.Count == 0) model.Warnings.Add($"{part.Label}: no material file ({Path.GetFileName(mdfPath)})");
+
+                int partNumber = PartNumber(part.MeshPath);
+                CostumeColorPreset? sourcePreset = null;
+                if (presetPath is not null && part.SourcePresetPath is not null)
+                    try { sourcePreset = CostumeColorPreset.Read(vfs.ReadFile(part.SourcePresetPath)!); } catch (Exception) { }
+                var mats = new List<CpuMaterial>();
+                foreach (var matName in mesh.MaterialNames)
+                {
+                    var m = mdf.FirstOrDefault(x => x.Name == matName);
+                    if (m is null) { mats.Add(new CpuMaterial(matName, null, null, null, true, false, 0.5f)); continue; }
+
+                    string? Key(string[] types)
+                    {
+                        var p = m.FindTexture(types);
+                        if (p is null || p.StartsWith("systems/rendering/", StringComparison.OrdinalIgnoreCase)) return null;
+                        var loc = Sf6Paths.ResolveTexture(vfs, p);
+                        if (loc is null) { lock (model.Warnings) model.Warnings.Add($"Texture not found: {p}"); return null; }
+                        var key = TextureKey(loc);
+                        if (!gpuTextureKeys.Contains(key)) texturesToRead.TryAdd(key, loc);
+                        return key;
+                    }
+
+                    float alphaRef = m.Properties.TryGetValue("AlphaTestRef", out var ar) && ar.Length > 0 && ar[0] > 0 ? ar[0] : 0.5f;
+                    // Transparent overlay materials (eye shadow, tear film) need alpha blending; hidden for now so they don't cover the eyes
+                    bool hidden = m.ShaderPath.Contains("EyeTransparent", StringComparison.OrdinalIgnoreCase)
+                                  || m.ShaderPath.Contains("EyeTear", StringComparison.OrdinalIgnoreCase);
+                    string shader = Path.GetFileName(m.ShaderPath);
+                    bool Has(string s) => shader.Contains(s, StringComparison.OrdinalIgnoreCase);
+                    var surface = Has("SeeThrough") ? SurfaceKind.Sheer
+                                : Has("Glass") || Has("Tranparent") || Has("Transparent") ? SurfaceKind.Glass : SurfaceKind.Opaque;
+                    // Holographic / metal shaders: use the material's Metallic value
+                    float metallic = (Has("Holo") || Has("Metal") || surface == SurfaceKind.Glass)
+                                     && m.Properties.TryGetValue("Metallic", out var mv) && mv.Length > 0 ? Math.Clamp(mv[0], 0, 1) : 0;
+                    string? cmask = Key(["CustomizeColor_Mask"]), cmask2 = Key(["CustomizeColor_Mask2"]);
+                    // Per slot: an enabled preset color wins; otherwise the material's own CustomizeColor_N default
+                    // (e.g. eye color, or a hair color baked into the mdf2). A disabled preset slot does not override.
+                    Vector4[]? tint = null;
+                    if (presetPath is not null)
+                    {
+                        var slots = preset?.Find(partNumber, matName);
+                        var srcSlots = sourcePreset?.Find(partNumber, matName);
+                        var t = new Vector4[8];
+                        bool any = false;
+                        bool skinMat = Has("Character_Body") || Has("Character_Face");
+                        for (int i = 0; i < 8; i++)
+                        {
+                            t[i] = new Vector4(0.5f, 0.5f, 0.5f, 0);
+                            var off = slots is not null && slots[i].Weight > 0 ? slots[i] : srcSlots is not null && srcSlots[i].Weight > 0 ? srcSlots[i] : (ColorSlot?)null;
+                            // Mod material files often set every CustomizeColor to pure white: a placeholder, and the preset's own
+                            // (disabled) color is what the game shows (Mai 003: lips, brows, eye liner, robe). Skin tone (slot 0
+                            // of the face/body) is the exception: a disabled one is often a leftover (AKI's bright red)
+                            bool whitePlaceholder = (!skinMat || i > 0) && off is not null
+                                && m.Properties.TryGetValue($"CustomizeColor_{i}", out var wv) && wv.Length >= 3 && wv[0] > 0.99f && wv[1] > 0.99f && wv[2] > 0.99f;
+                            // Preset colors are sRGB bytes; the shader multiplies in linear space (sRGB 0.73 = linear 0.5 = neutral).
+                            // mdf2 CustomizeColor_N values are already linear (default 0.5).
+                            if (slots is not null && slots[i].Enabled) { t[i] = new Vector4(ToLinear(slots[i].Color), slots[i].Weight); any = true; continue; }
+                            if (srcSlots is not null && srcSlots[i].Enabled) { t[i] = new Vector4(ToLinear(srcSlots[i].Color), srcSlots[i].Weight); any = true; continue; }
+                            if (!whitePlaceholder && m.Properties.TryGetValue($"CustomizeColor_{i}", out var v) && v.Length >= 3
+                                && Vector3.Distance(new Vector3(v[0], v[1], v[2]), new Vector3(0.5f)) >= 0.02f)
+                            {
+                                float rate = m.Properties.TryGetValue($"CustomizeColor_{i}_BlendRate", out var br) && br.Length > 0 ? br[0] : 1;
+                                t[i] = new Vector4(v[0], v[1], v[2], rate);
+                                any |= rate > 0;
+                                continue;
+                            }
+                            // A disabled slot's color still shows in game, below the material's own color
+                            if (off is { } o) { t[i] = new Vector4(ToLinear(o.Color), o.Weight); any = true; }
+                        }
+                        if (headSkin is { } hs && Has("Character_Body") && slots?[0].Enabled != true && srcSlots?[0].Enabled != true)
+                        {
+                            t[0] = new Vector4(ToLinear(hs.Color), hs.Weight);
+                            any = true;
+                        }
+                        if (any) tint = t;
+                    }
+                    if (Environment.GetEnvironmentVariable("SF6_DEBUG_TINT") is not null)
+                        Console.WriteLine($"tint {part.Label} {matName}: " + (tint is null ? "none" : string.Join(" ", tint.Select(v => $"({v.X:F2},{v.Y:F2},{v.Z:F2})x{v.W:F1}"))) + $" cmask={cmask is not null}");
+                    bool wholeTint = tint is not null && cmask is null && m.ShaderPath.Contains("Hair", StringComparison.OrdinalIgnoreCase);
+                    mats.Add(new CpuMaterial(matName, Key(AlbedoTypes), Key(NormalTypes), Key(AtosTypes), m.TwoSided, m.AlphaTest, alphaRef, hidden,
+                        cmask, cmask2, tint, wholeTint, SoftAlpha: m.ShaderPath.Contains("Hair", StringComparison.OrdinalIgnoreCase),
+                        Surface: surface, Metallic: metallic, Skin: Has("Character_Body") || Has("Character_Face"),
+                        RoughnessMul: SkinRoughness(m), Eye: Has("Character_Eye"), BaseColor: BaseColorOf(m), SpecMul: HairSpecular(m)));
+                }
+
+                // Physics: "<mesh name>_chain.chain.52" next to the mesh, or one folder up
+                ChainFile? chain = null; string? chainPath = null;
+                var meshPath = part.MeshPath.Replace('\\', '/');
+                int dot = meshPath.IndexOf(".mesh", StringComparison.OrdinalIgnoreCase);
+                if (dot > 0)
+                {
+                    string stem = meshPath[..dot], dir = Path.GetDirectoryName(stem)!.Replace('\\', '/'), name = Path.GetFileName(stem);
+                    foreach (var cand in new[] { $"{dir}/{name}_chain.chain.52", $"{Path.GetDirectoryName(dir)!.Replace('\\', '/')}/{name}_chain.chain.52" })
+                    {
+                        if (vfs.ReadFile(cand) is not { } cb) continue;
+                        try { chain = ChainFile.Read(cb); chainPath = cand; }
+                        catch (Exception ex) { model.Warnings.Add($"{part.Label}: physics file: {ex.Message}"); }
+                        break;
+                    }
+                }
+                model.Parts.Add(new CpuPart { Label = part.Label, MeshPath = part.MeshPath, Location = part.Location, Mesh = mesh, Materials = mats, Chain = chain, ChainPath = chainPath });
+                model.BoundsMin = Vector3.Min(model.BoundsMin, mesh.BoundsMin);
+                model.BoundsMax = Vector3.Max(model.BoundsMax, mesh.BoundsMax);
+            }
+            catch (Exception ex)
+            {
+                model.Warnings.Add($"{part.Label}: {ex.Message}");
+            }
+        }
+
+        // Read and parse textures in parallel (pak reads are serialized; decompression and parsing run in parallel)
+        var loaded = new ConcurrentDictionary<string, LoadedTexture>();
+        Parallel.ForEach(texturesToRead, new ParallelOptions { MaxDegreeOfParallelism = Math.Max(2, Environment.ProcessorCount / 2) }, kv =>
+        {
+            try
+            {
+                var bytes = vfs.ReadFile(kv.Value.Path);
+                if (bytes is null) return;
+                var tex = TexFile.Parse(bytes);
+                // A single-mip texture (e.g. hair alpha) looks noisy and loses strands at a distance, so decode it to RGBA here and let the GPU build mips
+                byte[]? rgba = null;
+                if (tex.MipCount == 1 && Math.Max(tex.Width, tex.Height) > 64)
+                {
+                    try { rgba = TexDecoder.DecodeRgba32(tex); } catch (NotSupportedException) { }
+                }
+                loaded[kv.Key] = new LoadedTexture(tex, rgba);
+            }
+            catch (Exception ex)
+            {
+                lock (model.Warnings) model.Warnings.Add($"{Path.GetFileName(kv.Value.Path)}: {ex.Message}");
+            }
+        });
+        foreach (var kv in loaded) model.NewTextures[kv.Key] = kv.Value;
+        return model;
+    }
+}
