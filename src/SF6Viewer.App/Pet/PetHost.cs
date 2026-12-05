@@ -35,6 +35,12 @@ public sealed class PetSettings
     /// <summary>Character offset inside the frame (middle-drag or Shift+drag), in character heights</summary>
     public float PanX { get; set; }
     public float PanY { get; set; }
+    /// <summary>A motion picked from the motion list ("Choose a motion / pose"): its list, clip name, and the frame it
+    /// holds (when <see cref="PoseFrozen"/>). Empty = the normal stance.</summary>
+    public string PoseList { get; set; } = "";
+    public string PoseClip { get; set; } = "";
+    public bool PoseFrozen { get; set; }
+    public float PoseFrame { get; set; }
     public int X { get; set; } = int.MinValue;
     public int Y { get; set; } = int.MinValue;
 
@@ -106,6 +112,7 @@ public static class PetHost
         ImGuiController imgui = null!;
         ViewerApp app = null!;
         PetAnimator? pet = null;
+        bool poseRestored = false;
         nint hwnd = 0;
         bool passthrough = false, dragging = false, moved = false, openMenu = false, menuOpen = false, pendingClick = false;
         POINT dragStart = default;
@@ -213,7 +220,7 @@ public static class PetHost
                         dragging = false;
                         if (moved) { SavePlacement(); return; }
                         double now = clock.Elapsed.TotalSeconds;
-                        if (now - lastClick < 0.3) { pendingClick = false; lastClick = -1; pet?.Play(PetAction.Taunt); }
+                        if (now - lastClick < 0.3) { pendingClick = false; lastClick = -1; if (pet?.Pose is null) pet?.Play(PetAction.Taunt); }
                         else { pendingClick = true; lastClick = now; }
                     }
                     else if (btn == MouseButton.Right && !ImGui.GetIO().WantCaptureMouse) openMenu = true;
@@ -240,6 +247,17 @@ public static class PetHost
                 app.Pet = pet;
             }
             double now = clock.Elapsed.TotalSeconds;
+            // The pose picked last time
+            if (pet is not null && !poseRestored && !pet.IsLoading)
+            {
+                poseRestored = true;
+                if (ps.PoseClip.Length > 0 && pet.ClipsIn(ps.PoseList).FirstOrDefault(c => c.Name == ps.PoseClip) is { } poseClip)
+                {
+                    pet.PoseFrozen = ps.PoseFrozen;
+                    pet.PoseFrame = ps.PoseFrame;
+                    pet.SetPose(poseClip);
+                }
+            }
 
             // Dragging: follow the cursor in screen coordinates (the window moves under it)
             if (dragging)
@@ -277,7 +295,7 @@ public static class PetHost
                     }
                 }
             }
-            if (pendingClick && now - lastClick >= 0.3) { pendingClick = false; if (ps.StageMode) pet?.StageAttack(); else pet?.PlayRandomAttack(); }
+            if (pendingClick && now - lastClick >= 0.3) { pendingClick = false; if (pet?.Pose is not null) { } else if (ps.StageMode) pet?.StageAttack(); else pet?.PlayRandomAttack(); }
             float stepDt = (float)Math.Min(now - lastNow, 0.1);
             lastNow = now;
 
@@ -291,7 +309,7 @@ public static class PetHost
             {
                 bool Key(int vk) => ps.DesktopInput && (globalInput?.IsDown(vk) ?? (GetAsyncKeyState(vk) & 0x8000) != 0);
                 // A left click that goes through to the desktop or another window = attack
-                bool clickElsewhere = ps.DesktopInput && newClick && passthrough && !pet.IsBusy;
+                bool clickElsewhere = ps.DesktopInput && newClick && passthrough && !pet.IsBusy && pet.Pose is null;
                 if (!ps.StageMode)
                 {
                     // W/D held = walk forward on the spot, S/A held = walk back
@@ -347,7 +365,7 @@ public static class PetHost
                 int px = (int)(cp.X * sx), py = (int)(cp.Y * sy);
                 bool inside = px >= 0 && py >= 0 && px < fb.X && py < fb.Y;
                 bool onModel = inside && app.HasModel && app.CoverageAt(px, fb.Y - 1 - py, 3) > 0.1f;
-                bool onUi = inside && (menuOpen || !app.HasModel);
+                bool onUi = inside && (menuOpen || _poseWindow || !app.HasModel);
                 SetPassthrough(!(onModel || onUi || dragging || viewDrag != 0));
             }
 
@@ -372,10 +390,28 @@ public static class PetHost
                     else if (testAction == "crouch") pet.Crouch = true;
                     else if (testAction == "jump") pet.Jump(0);
                     else if (testAction == "jumpatk") { pet.Jump(1); pet.StageAttack(); }
+                    else if (testAction.StartsWith("pose:"))
+                    {
+                        // pose:list:clipSuffix[:frame]
+                        var tp = testAction.Split(':');
+                        var tc = pet.ClipsIn(tp[1]).FirstOrDefault(c => c.Name.EndsWith(tp[2], StringComparison.OrdinalIgnoreCase));
+                        Console.WriteLine($"lists {pet.MotionLists.Count}, pose {tc?.Name ?? "(not found)"}");
+                        pet.PoseFrozen = tp.Length > 3;
+                        if (tp.Length > 3) pet.PoseFrame = float.Parse(tp[3]);
+                        pet.SetPose(tc);
+                        if (tp.Length > 4) { _poseWindow = true; _poseList = Math.Max(0, pet.MotionLists.ToList().IndexOf(tp[1])); }
+                    }
                     else if (Enum.TryParse<PetAction>(testAction, true, out var ta)) pet.Play(ta); Console.WriteLine($"taunts {pet.Count(PetAction.Taunt)}, attacks {pet.Count(PetAction.Attack)}, specials {pet.Count(PetAction.Special)}, wins {pet.Count(PetAction.Win)}"); }
                 if (now - testStart < 0.35) return;
                 Console.WriteLine("playing " + pet.CurrentName);
-                Rendering.Snapshot.Capture(gl, fb.X, fb.Y, (w, h) => app.RenderScene(w, h), testOut);
+                if (_poseWindow)
+                {
+                    // With the UI (the pose window): one more ImGui frame, drawn into the capture
+                    imgui.Update(0.016f);
+                    DrawUi(app, pet, ps, window, ref openMenu, out menuOpen, Resize, SetFrame, SavePlacement);
+                    Rendering.Snapshot.Capture(gl, fb.X, fb.Y, (w, h) => { app.RenderScene(w, h); imgui.Render(); }, testOut);
+                }
+                else Rendering.Snapshot.Capture(gl, fb.X, fb.Y, (w, h) => app.RenderScene(w, h), testOut);
                 Console.WriteLine($"coverage at center {app.CoverageAt(fb.X / 2, fb.Y / 2, 2):F2}, at corner {app.CoverageAt(2, fb.Y - 3, 2):F2}");
                 window.Close();
             }
@@ -433,6 +469,7 @@ public static class PetHost
         }
 
         if (pet is not null && ps.ShowMotion && app.HasModel) DrawMotionInfo(pet);
+        if (pet is not null && _poseWindow && app.HasModel) DrawPoseWindow(pet, ps, save);
 
         if (openMenu) { ImGui.OpenPopup("petmenu"); openMenu = false; }
         menuOpen = ImGui.BeginPopup("petmenu");
@@ -453,6 +490,14 @@ public static class PetHost
             if (ImGui.MenuItem(L("普通攻擊", "Attack"), null, false, pet.Count(PetAction.Attack) > 0)) pet.Play(PetAction.Attack);
             if (ImGui.MenuItem(L("必殺技", "Special move"), null, false, pet.Count(PetAction.Special) > 0)) pet.Play(PetAction.Special);
             if (ImGui.MenuItem(L("勝利姿勢", "Win pose"), null, false, pet.Count(PetAction.Win) > 0)) pet.Play(PetAction.Win);
+            if (ImGui.MenuItem(L("選擇動作／姿勢…", "Choose a motion / pose..."), null, pet.Pose is not null, !pet.IsLoading))
+            {
+                _poseWindow = true;
+                var lists = pet.MotionLists;
+                int li = pet.Pose is { } cur && pet.ListOf(cur) is { } curList ? lists.ToList().IndexOf(curList) : -1;
+                _poseList = li >= 0 ? li : 0;
+            }
+            if (pet.Pose is not null && ImGui.MenuItem(L("取消固定姿勢", "Stop posing"))) ClearPose(pet, ps, save);
             if (pet.IsLoading) ImGui.TextDisabled(L("（動作載入中…）", "(loading motions...)"));
             ImGui.Separator();
             if (ImGui.MenuItem(L("自己隨機做動作", "Act on its own"), null, pet.AutoActions)) { pet.AutoActions = !pet.AutoActions; save(); }
@@ -518,6 +563,92 @@ public static class PetHost
         ImGui.EndPopup();
     }
 
+    private static bool _poseWindow;
+    private static int _poseList;
+    private static string _poseFilter = "";
+
+    private static void ClearPose(PetAnimator pet, PetSettings ps, Action save)
+    {
+        pet.SetPose(null);
+        ps.PoseList = ps.PoseClip = "";
+        save();
+    }
+
+    /// <summary>
+    /// The motion list for the pet: every clip of every motion list. Picking one makes it the pet's pose: it loops,
+    /// or holds one frame, until "Stop posing"; meanwhile clicks and random actions don't interrupt it.
+    /// Fills the lower part of the frame so the character stays visible above it.
+    /// </summary>
+    private static void DrawPoseWindow(PetAnimator pet, PetSettings ps, Action save)
+    {
+        var io = ImGui.GetIO();
+        float h = MathF.Min(io.DisplaySize.Y, MathF.Max(240, io.DisplaySize.Y * 0.5f));
+        ImGui.SetNextWindowPos(new Vector2(0, io.DisplaySize.Y - h), ImGuiCond.Always);
+        ImGui.SetNextWindowSize(new Vector2(io.DisplaySize.X, h), ImGuiCond.Always);
+        ImGui.SetNextWindowBgAlpha(0.88f);
+        bool open = true;
+        bool visible = ImGui.Begin(L("動作／姿勢", "Motion / pose") + "##pose", ref open,
+            ImGuiWindowFlags.NoResize | ImGuiWindowFlags.NoMove | ImGuiWindowFlags.NoCollapse | ImGuiWindowFlags.NoSavedSettings);
+        _poseWindow = open;
+        if (!visible) { ImGui.End(); return; }
+
+        void Remember()
+        {
+            if (pet.Pose is not { } c) return;
+            ps.PoseList = pet.ListOf(c) ?? "";
+            ps.PoseClip = c.Name;
+            ps.PoseFrozen = pet.PoseFrozen;
+            ps.PoseFrame = pet.PoseFrame;
+            save();
+        }
+
+        var lists = pet.MotionLists;
+        if (lists.Count == 0) { ImGui.TextDisabled(L("（動作載入中…）", "(loading motions...)")); ImGui.End(); return; }
+        _poseList = Math.Clamp(_poseList, 0, lists.Count - 1);
+        ImGui.SetNextItemWidth(-1);
+        if (ImGui.BeginCombo("##list", lists[_poseList], ImGuiComboFlags.HeightLarge))
+        {
+            for (int i = 0; i < lists.Count; i++)
+                if (ImGui.Selectable(lists[i], i == _poseList)) _poseList = i;
+            ImGui.EndCombo();
+        }
+        ImGui.SetNextItemWidth(-1);
+        ImGui.InputTextWithHint("##filter", L("搜尋動作名稱", "Search"), ref _poseFilter, 64);
+
+        bool frozen = pet.PoseFrozen;
+        if (ImGui.RadioButton(L("播放（重複）", "Play (loop)"), !frozen)) { pet.PoseFrozen = false; pet.SetPose(pet.Pose); Remember(); }
+        ImGui.SameLine();
+        if (ImGui.RadioButton(L("停在一格", "Hold one frame"), frozen)) { pet.PoseFrozen = true; pet.SetPose(pet.Pose); Remember(); }
+        if (pet.PoseFrozen && pet.Pose is { } held)
+        {
+            float f = pet.PoseFrame;
+            ImGui.SetNextItemWidth(-1);
+            if (ImGui.SliderFloat("##frame", ref f, 0, Math.Max(held.FrameCount - 1, 0), L("第 %.0f 格", "frame %.0f"))) pet.PoseFrame = MathF.Round(f);
+            if (ImGui.IsItemDeactivatedAfterEdit()) Remember();
+        }
+
+        float buttons = ImGui.GetFrameHeightWithSpacing();
+        ImGui.BeginChild("##clips", new Vector2(0, -buttons), ImGuiChildFlags.Border, ImGuiWindowFlags.None);
+        foreach (var c in pet.ClipsIn(lists[_poseList]))
+        {
+            if (_poseFilter.Length > 0 && !c.Name.Contains(_poseFilter, StringComparison.OrdinalIgnoreCase)) continue;
+            if (ImGui.Selectable($"{c.Name}  ({c.FrameCount:0})", pet.Pose == c))
+            {
+                if (pet.PoseFrozen) pet.PoseFrame = Math.Min(pet.PoseFrame, Math.Max(c.FrameCount - 1, 0));
+                pet.SetPose(c);
+                Remember();
+            }
+        }
+        ImGui.EndChild();
+
+        if (ImGui.Button(L("取消固定姿勢", "Stop posing"))) ClearPose(pet, ps, save);
+        ImGui.SameLine();
+        if (ImGui.Button(L("完成", "Done"))) _poseWindow = false;
+        ImGui.SameLine();
+        ImGui.TextDisabled(L("固定姿勢時點擊不會攻擊", "Clicks don't attack while posing"));
+        ImGui.End();
+    }
+
     /// <summary>
     /// Top-left text: the clip playing with its motion list and frame, then the ones before it (dimmer), so a wrong
     /// animation can still be named after it has finished. Drawn on the foreground list: it never takes the mouse.
@@ -565,7 +696,7 @@ public static class PetHost
         var fonts = Environment.GetFolderPath(Environment.SpecialFolder.Fonts);
         var font = new[] { "msjh.ttc", "msyh.ttc", "mingliu.ttc" }.Select(f => Path.Combine(fonts, f)).FirstOrDefault(File.Exists);
         if (font is null) return;
-        const string text = "右鍵旋轉縮放或在框內位置重設、載入中…關閉拖曳：移動　點一下攻擊兩挑釁滾輪大小普通必殺技勝利姿勢（動作）自己隨機做頭髮／衣服物理視角側身斜角遊戲左右翻轉中特桌寵畫框被切到時調寬度高重設色不變只改其他地方前進後退回應桌面擊和按住WS橫向模式左右走跳蹲下躍時會出以系統管理員重新啟動已用執行的遊戲裡要才偵測得到鍵顯示目名稱複製最近";
+        const string text = "右鍵旋轉縮放或在框內位置重設、載入中…關閉拖曳：移動　點一下攻擊兩挑釁滾輪大小普通必殺技勝利姿勢（動作）自己隨機做頭髮／衣服物理視角側身斜角遊戲左右翻轉中特桌寵畫框被切到時調寬度高重設色不變只改其他地方前進後退回應桌面擊和按住WS橫向模式左右走跳蹲下躍時會出以系統管理員重新啟動已用執行的遊戲裡要才偵測得到鍵顯示目名稱複製最近選擇／姿勢…取消固定搜尋播放重複停在一格第完成時點擊不會起，";
         var builder = new ImFontGlyphRangesBuilderPtr(ImGuiNative.ImFontGlyphRangesBuilder_ImFontGlyphRangesBuilder());
         builder.AddRanges(io.Fonts.GetGlyphRangesDefault());
         builder.AddText(text);

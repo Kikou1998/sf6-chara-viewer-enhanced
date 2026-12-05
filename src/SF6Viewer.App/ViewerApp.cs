@@ -61,6 +61,7 @@ public sealed partial class ViewerApp : IDisposable
     public DesktopPet.PetAnimator? Pet { get; set; }
     public GameFileSystem? Vfs => _vfs;
     public int Character => _settings.LastCharacter;
+    public ViewerSettings Settings => _settings;
     public bool HasModel => _model.Parts.Count > 0 && _loading is null;
     public (Vector3 min, Vector3 max) Bounds => (_boundsMin, _boundsMax);
     public bool Physics { get => _settings.Physics; set => _settings.Physics = value; }
@@ -393,6 +394,7 @@ public sealed partial class ViewerApp : IDisposable
         ImGui.End();
 
         DrawViewportOverlay(panelW);
+        if (!EditorMode) Updater.DrawPrompt(_settings);
     }
 
     private const float PetCardHeight = 80;
@@ -1023,6 +1025,8 @@ public sealed partial class ViewerApp : IDisposable
             foreach (var wn in _vfs.Warnings) ImGui.TextColored(Theme.Warn, wn);
             ImGui.TreePop();
         }
+
+        Updater.DrawSettings(_settings);
 
         ImGui.SeparatorText(Loc.T("Open single .mesh"));
         ImGui.SetNextItemWidth(-1);

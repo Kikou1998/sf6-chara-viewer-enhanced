@@ -10,3 +10,4 @@ pet_settings.json
 *.png
 !src/SF6Viewer.App/Assets/*.png
 release/
+publish/

@@ -37,6 +37,10 @@ public sealed class ViewerSettings
     public bool StrictMode { get; set; }
     /// <summary>Key-light yaw relative to the camera when the desktop pet was launched, so the pet is lit as the viewer looked</summary>
     public float? PetLightRelYaw { get; set; }
+    /// <summary>Look for a newer release on GitHub at startup (see Updater)</summary>
+    public bool CheckUpdates { get; set; } = true;
+    /// <summary>"Skip this version": no reminder for this release tag</summary>
+    public string SkippedVersion { get; set; } = "";
 
     private static string FilePath => Path.Combine(AppContext.BaseDirectory, "viewer_settings.json");
 

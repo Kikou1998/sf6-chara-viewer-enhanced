@@ -14,6 +14,24 @@ Silk.NET.Windowing.Glfw.GlfwWindowing.RegisterPlatform();
 Silk.NET.Input.Glfw.GlfwInput.RegisterPlatform();
 
 string[] cli = Environment.GetCommandLineArgs().Skip(1).ToArray();
+
+// --update-test [install]: checks GitHub for a newer release (and installs it without restarting), no window
+if (cli.Length > 0 && cli[0] == "--update-test")
+{
+    var us = SF6Viewer.App.Ui.ViewerSettings.Load();
+    SF6Viewer.App.Ui.Updater.CleanUp();
+    Console.WriteLine($"this version {SF6Viewer.App.Ui.Updater.CurrentText}");
+    SF6Viewer.App.Ui.Updater.Check(us, manual: true);
+    while (SF6Viewer.App.Ui.Updater.Status == SF6Viewer.App.Ui.Updater.State.Checking) Thread.Sleep(100);
+    Console.WriteLine($"{SF6Viewer.App.Ui.Updater.Status} {SF6Viewer.App.Ui.Updater.LatestTag} {SF6Viewer.App.Ui.Updater.Error}");
+    if (cli.Length > 1 && cli[1] == "install" && SF6Viewer.App.Ui.Updater.Status == SF6Viewer.App.Ui.Updater.State.Available)
+    {
+        SF6Viewer.App.Ui.Updater.Install(us, restart: false);
+        while (SF6Viewer.App.Ui.Updater.Status is SF6Viewer.App.Ui.Updater.State.Available or SF6Viewer.App.Ui.Updater.State.Downloading or SF6Viewer.App.Ui.Updater.State.Installing) Thread.Sleep(200);
+        Console.WriteLine($"{SF6Viewer.App.Ui.Updater.Status} {SF6Viewer.App.Ui.Updater.Error}");
+    }
+    return;
+}
 bool snapshotMode = cli.Length >= 4 && cli[0] == "--snapshot";
 // --uishot <out.png> [auto|zh|en] [char|motion|look|tools]: the whole window with its UI, offscreen (UI checks)
 bool uiShot = cli.Length >= 2 && cli[0] == "--uishot";
@@ -86,6 +104,18 @@ window.Load += () =>
     imgui = new ImGuiController(gl, window, input, () => SF6Viewer.App.Ui.Theme.Setup(uiSettings.GameRoot));
     app = new ViewerApp(gl, editorStart, editorMode: editorMode || (uiShot && cli.Length > 3 && cli[3] == "mod"));
     if (uiShot) app.ForceTab = cli.Length > 3 ? cli[3] : "char";
+    // SF6_UPDATE_PREVIEW: --uishot with the "update available" window (needs a build with an older -p:Version)
+    if (uiShot && Environment.GetEnvironmentVariable("SF6_UPDATE_PREVIEW") is not null)
+    {
+        SF6Viewer.App.Ui.Updater.Check(app.Settings, manual: true);
+        while (SF6Viewer.App.Ui.Updater.Status == SF6Viewer.App.Ui.Updater.State.Checking) Thread.Sleep(100);
+    }
+    // Updates: only the main viewer window looks (not the editor, pet or test runs)
+    if (!snapshotMode && !uiShot && !editorMode)
+    {
+        SF6Viewer.App.Ui.Updater.CleanUp();
+        if (app.Settings.CheckUpdates) SF6Viewer.App.Ui.Updater.Check(app.Settings, manual: false);
+    }
 
     var keyboard = input.Keyboards.FirstOrDefault();
     if (keyboard is not null) app.GetClipboard = () => keyboard.ClipboardText;

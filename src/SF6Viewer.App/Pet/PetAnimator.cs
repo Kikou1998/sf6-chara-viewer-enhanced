@@ -30,8 +30,9 @@ public sealed partial class PetAnimator
     private readonly Random _rng = new();
     private PetAction? _pending;
 
-    /// <summary>How the current clip plays: Loop, Once (then back to the stance), Hold (stays on its last frame)</summary>
-    private enum Kind { Loop, Once, Hold }
+    /// <summary>How the current clip plays: Loop, Once (then back to the stance), Hold (stays on its last frame),
+    /// Freeze (stays on <see cref="PoseFrame"/>)</summary>
+    private enum Kind { Loop, Once, Hold, Freeze }
     private MotionClip? _cur;
     private float _frame;
     private Kind _kind;
@@ -85,8 +86,51 @@ public sealed partial class PetAnimator
         }
     }
 
+    private readonly GameFileSystem _vfs;
+    private List<MotlistEntry> _lists = [];
+    private readonly Dictionary<string, List<MotionClip>> _byList = [];
+
+    /// <summary>Every motion list of the fighter ("basic/idle", "attack/normal"...), once loaded</summary>
+    public IReadOnlyList<string> MotionLists => _loading.IsCompleted ? _lists.Select(l => l.Label).ToList() : [];
+    /// <summary>All clips of a motion list (read on first use)</summary>
+    public List<MotionClip> ClipsIn(string label) =>
+        _lists.FirstOrDefault(l => l.Label == label) is { } e ? ReadList(e) : [];
+    /// <summary>The motion list a clip came from</summary>
+    public string? ListOf(MotionClip clip) => SourceOf(clip);
+
+    private List<MotionClip> ReadList(MotlistEntry e)
+    {
+        lock (_byList) if (_byList.TryGetValue(e.Label, out var known)) return known;
+        try
+        {
+            var clips = MotlistFile.Read(_vfs.ReadFile(e.Path) ?? []);
+            lock (_source) foreach (var c in clips) _source[c] = e.Label;
+            lock (_byList) _byList[e.Label] = clips;
+            return clips;
+        }
+        catch { return []; }
+    }
+
+    private MotionClip? _pose;
+    /// <summary>A motion the user picked: replaces the stance (loops, or holds <see cref="PoseFrame"/>); no random actions</summary>
+    public MotionClip? Pose => _pose;
+    /// <summary>The pose stays on one frame instead of playing</summary>
+    public bool PoseFrozen { get; set; }
+    public float PoseFrame { get; set; }
+
+    /// <summary>Sets (or with null clears) the pose; it shows right away, cutting a playing action short</summary>
+    public void SetPose(MotionClip? clip)
+    {
+        _pose = clip;
+        _queue.Clear();
+        if (_cur is null) return;
+        var (stance, kind) = Stance();
+        if (stance is not null) Start(stance, kind, attack: false, kind == Kind.Freeze ? PoseFrame : 0);
+    }
+
     public PetAnimator(GameFileSystem vfs, int character)
     {
+        _vfs = vfs;
         _loading = Task.Run(() => Load(vfs, character));
     }
 
@@ -124,16 +168,8 @@ public sealed partial class PetAnimator
     private void Load(GameFileSystem vfs, int character)
     {
         var lists = MotionCatalog.Find(vfs, character);
-        List<MotionClip> Read(MotlistEntry e)
-        {
-            try
-            {
-                var clips = MotlistFile.Read(vfs.ReadFile(e.Path) ?? []);
-                lock (_source) foreach (var c in clips) _source[c] = e.Label;
-                return clips;
-            }
-            catch { return []; }
-        }
+        _lists = lists;
+        List<MotionClip> Read(MotlistEntry e) => ReadList(e);
         static MotionClip? Named(List<MotionClip> clips, string suffix) =>
             clips.FirstOrDefault(c => c.Name.EndsWith(suffix, StringComparison.OrdinalIgnoreCase));
 
@@ -343,6 +379,7 @@ public sealed partial class PetAnimator
     {
         if (Airborne) return (Air(), Kind.Hold);
         if (_crouched && _crouchLoop is not null) return (_crouchLoop, Kind.Loop);
+        if (Walk == 0 && _pose is not null) return (_pose, PoseFrozen ? Kind.Freeze : Kind.Loop);
         return ((Walk > 0 ? _walkF : Walk < 0 ? _walkB : null) ?? _idle, Kind.Loop);
     }
 
@@ -378,10 +415,11 @@ public sealed partial class PetAnimator
             _fade = 1;
         }
         // Switch between standing, walking and crouching (a one-shot clip finishes first)
-        if (_kind != Kind.Once && stance is not null && _cur != stance) Start(stance, stanceKind, attack: false);
+        if (_kind != Kind.Once && stance is not null && (_cur != stance || _kind != stanceKind))
+            Start(stance, stanceKind, attack: false, stanceKind == Kind.Freeze ? PoseFrame : 0);
         if (Walk != 0 || _crouched || Airborne) _autoTimer = Math.Max(_autoTimer, 4f);   // no random actions while being moved around
 
-        if (_kind != Kind.Once && AutoActions && !IsLoading)
+        if (_kind != Kind.Once && AutoActions && !IsLoading && _pose is null)
         {
             _autoTimer -= dt;
             if (_autoTimer <= 0)
@@ -413,6 +451,7 @@ public sealed partial class PetAnimator
             clip = _cur!;
         }
         else if (_kind == Kind.Loop) _frame %= end;
+        else if (_kind == Kind.Freeze) _frame = Math.Clamp(PoseFrame, 0, Math.Max(clip.FrameCount - 1, 0));
         else if (_kind == Kind.Hold) _frame = Math.Min(_frame, end);
 
         if (_prev is not null && _fade < 1)
