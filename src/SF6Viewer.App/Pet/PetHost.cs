@@ -23,6 +23,8 @@ public sealed class PetSettings
     public bool DesktopInput { get; set; } = true;
     /// <summary>Side-scrolling mode: A/D walk across the screen, W jumps, S crouches; clicks attack to match</summary>
     public bool StageMode { get; set; }
+    /// <summary>Shows the name of the clip playing (and the last few) at the top of the frame</summary>
+    public bool ShowMotion { get; set; }
     /// <summary>Frame (window) size relative to the character: more room for kicks and jumps without shrinking her.</summary>
     public float FrameW { get; set; } = 1f;
     public float FrameH { get; set; } = 1f;
@@ -268,7 +270,9 @@ public static class PetHost
                         {
                             // One window height = the visible height (2 x 0.705 x frame height character heights, over the zoom)
                             float perPx = 2f * 0.705f * ps.FrameH / ps.Zoom / hgt;
-                            ps.PanX += dx * perPx; ps.PanY -= dy * perPx;
+                            // Kept within reach: dragged out of the frame, the character has no pixels left to click
+                            ps.PanX = Math.Clamp(ps.PanX + dx * perPx, -MaxPan, MaxPan);
+                            ps.PanY = Math.Clamp(ps.PanY - dy * perPx, -MaxPan, MaxPan);
                         }
                     }
                 }
@@ -390,6 +394,9 @@ public static class PetHost
         window.Run();
     }
 
+    /// <summary>Furthest the character can be moved inside the frame, in character heights (some of her stays in view)</summary>
+    private const float MaxPan = 0.4f;
+
     /// <summary>Whole body in the window, seen from the chosen angle, with room for kicks and taunts.</summary>
     private static void FrameCamera(ViewerApp app, PetSettings ps, Vector2D<int> fb)
     {
@@ -408,7 +415,8 @@ public static class PetHost
         cam.Distance = half / zoom / MathF.Tan(cam.FovY * 0.5f);
         // Pan: move the target against the drag, along the screen's right and up (screen right flips when mirrored)
         var right = new Vector3(MathF.Cos(cam.Yaw), 0, -MathF.Sin(cam.Yaw)) * (ps.Flip ? -1 : 1);
-        cam.Target -= right * (ps.PanX * h) + Vector3.UnitY * (ps.PanY * h);
+        float panX = Math.Clamp(ps.PanX, -MaxPan, MaxPan), panY = Math.Clamp(ps.PanY, -MaxPan, MaxPan);   // also for older settings files
+        cam.Target -= right * (panX * h) + Vector3.UnitY * (panY * h);
     }
 
     private static void DrawUi(ViewerApp app, PetAnimator? pet, PetSettings ps, IWindow window, ref bool openMenu, out bool menuOpen,
@@ -423,6 +431,8 @@ public static class PetHost
             if (!app.IsLoading && app.Vfs is null && ImGui.Button(L("關閉", "Close"))) window.Close();
             ImGui.End();
         }
+
+        if (pet is not null && ps.ShowMotion && app.HasModel) DrawMotionInfo(pet);
 
         if (openMenu) { ImGui.OpenPopup("petmenu"); openMenu = false; }
         menuOpen = ImGui.BeginPopup("petmenu");
@@ -457,6 +467,9 @@ public static class PetHost
                     ImGui.SetTooltip(L("用系統管理員執行的遊戲裡，桌寵要用系統管理員執行才偵測得到按鍵和點擊",
                                        "Games running as administrator hide their keys and clicks;\nthe pet sees them only when it runs as administrator too"));
             }
+            if (ImGui.MenuItem(L("顯示目前動作名稱", "Show motion names"), null, ps.ShowMotion)) { ps.ShowMotion = !ps.ShowMotion; save(); }
+            if (ImGui.MenuItem(L("複製最近的動作名稱", "Copy recent motion names"), null, false, pet.History.Count > 0))
+                ImGui.SetClipboardText(string.Join("\r\n", pet.History));
             if (ImGui.MenuItem(L("橫向移動模式", "Side-scrolling mode"), null, ps.StageMode)) { ps.StageMode = !ps.StageMode; save(); }
             if (ImGui.IsItemHovered())
                 ImGui.SetTooltip(L("A／D：左右走　W：跳　S：蹲\n點其他地方：攻擊（蹲下、跳起時會出蹲下、跳躍攻擊）",
@@ -505,6 +518,27 @@ public static class PetHost
         ImGui.EndPopup();
     }
 
+    /// <summary>
+    /// Top-left text: the clip playing with its motion list and frame, then the ones before it (dimmer), so a wrong
+    /// animation can still be named after it has finished. Drawn on the foreground list: it never takes the mouse.
+    /// </summary>
+    private static void DrawMotionInfo(PetAnimator pet)
+    {
+        var dl = ImGui.GetForegroundDrawList();
+        float lh = ImGui.GetTextLineHeight();
+        var pos = new Vector2(6, 4);
+        void Line(string text, uint color)
+        {
+            var size = ImGui.CalcTextSize(text);
+            dl.AddRectFilled(pos - new Vector2(3, 1), pos + size + new Vector2(3, 1), 0xAA000000, 3);
+            dl.AddText(pos, color, text);
+            pos.Y += lh + 3;
+        }
+        var src = pet.CurrentSource;
+        Line($"{pet.CurrentName}{(src.Length > 0 ? $"  [{src}]" : "")}  {pet.CurrentFrame:0}/{pet.CurrentFrameCount:0}", 0xFFFFFFFF);
+        foreach (var h in pet.History.Skip(1).Take(5)) Line(h, 0xFFB0B0B0);
+    }
+
     private static readonly bool IsElevated = OperatingSystem.IsWindows()
         && new System.Security.Principal.WindowsPrincipal(System.Security.Principal.WindowsIdentity.GetCurrent())
             .IsInRole(System.Security.Principal.WindowsBuiltInRole.Administrator);
@@ -531,7 +565,7 @@ public static class PetHost
         var fonts = Environment.GetFolderPath(Environment.SpecialFolder.Fonts);
         var font = new[] { "msjh.ttc", "msyh.ttc", "mingliu.ttc" }.Select(f => Path.Combine(fonts, f)).FirstOrDefault(File.Exists);
         if (font is null) return;
-        const string text = "右鍵旋轉縮放或在框內位置重設、載入中…關閉拖曳：移動　點一下攻擊兩挑釁滾輪大小普通必殺技勝利姿勢（動作）自己隨機做頭髮／衣服物理視角側身斜角遊戲左右翻轉中特桌寵畫框被切到時調寬度高重設色不變只改其他地方前進後退回應桌面擊和按住WS橫向模式左右走跳蹲下躍時會出以系統管理員重新啟動已用執行的遊戲裡要才偵測得到鍵";
+        const string text = "右鍵旋轉縮放或在框內位置重設、載入中…關閉拖曳：移動　點一下攻擊兩挑釁滾輪大小普通必殺技勝利姿勢（動作）自己隨機做頭髮／衣服物理視角側身斜角遊戲左右翻轉中特桌寵畫框被切到時調寬度高重設色不變只改其他地方前進後退回應桌面擊和按住WS橫向模式左右走跳蹲下躍時會出以系統管理員重新啟動已用執行的遊戲裡要才偵測得到鍵顯示目名稱複製最近";
         var builder = new ImFontGlyphRangesBuilderPtr(ImGuiNative.ImFontGlyphRangesBuilder_ImFontGlyphRangesBuilder());
         builder.AddRanges(io.Fonts.GetGlyphRangesDefault());
         builder.AddText(text);

@@ -36,6 +36,7 @@ public sealed unsafe class ModelRenderer : IDisposable
     private readonly int _uVp, _uLightDir, _uAmbient, _uCamPos, _uAlphaTest, _uAlphaRef, _uUseNormalMap, _uMode, _uHasAlbedo;
     private readonly int _uTint, _uHasTint, _uWholeTint, _uSoftAlpha, _uSkinned, _uSurface, _uMetal, _uSpecular, _uRoughScale, _uSkin, _uRoughMul, _uEye, _uSkinBump, _uBaseColor, _uSpecMul, _uCmaskUv1, _uTintLayers;
     private readonly int _uShadows, _uHdr, _uShadowPass, _uLightVP;
+    private readonly int _uEditMode, _uEditColor, _uEditAmount, _uEditBright, _uHighlight;
     private uint _shadowFbo, _shadowTex;
     private int _shadowSize;
     private float[] _paletteScratch = [];
@@ -47,6 +48,12 @@ public sealed unsafe class ModelRenderer : IDisposable
     public Skeleton Skeleton { get; private set; } = new();
     public IReadOnlyCollection<string> TextureKeys => _textures.Keys;
     public int TextureCount => _textures.Count;
+    /// <summary>Preview color edits ("part label|material" → edit), see <see cref="MaterialEdit"/></summary>
+    public Dictionary<string, MaterialEdit>? Edits { get; set; }
+    /// <summary>Material drawn highlighted ("part label|material"), e.g. while its row in the Recolor tab is hovered</summary>
+    public string? Highlight { get; set; }
+    /// <summary>Strict mode found problems: nothing is drawn, as the game would show nothing</summary>
+    public bool Suppressed { get; set; }
 
     public ModelRenderer(GL gl)
     {
@@ -112,6 +119,10 @@ public sealed unsafe class ModelRenderer : IDisposable
             uniform sampler2D uShadowMap;   // key light depth
             uniform mat4 uLightVP;
             uniform bool uShadows, uHdr, uShadowPass;
+            uniform int uEditMode;        // Recolor tab: -1 none, 0 tint (multiply), 1 recolor (brightness of the original, new color), 2 hue
+            uniform vec3 uEditColor;      // linear; hue mode: (turns, saturation, 0)
+            uniform float uEditAmount, uEditBright;
+            uniform bool uHighlight;
             out vec4 o;
 
             // Key-light shadow with a soft 5x5 filter
@@ -149,6 +160,39 @@ public sealed unsafe class ModelRenderer : IDisposable
                 return clamp(a, 0.0, 1.0);
             }
 
+            vec3 rgb2hsv(vec3 c) {
+                vec4 K = vec4(0.0, -1.0 / 3.0, 2.0 / 3.0, -1.0);
+                vec4 p = mix(vec4(c.bg, K.wz), vec4(c.gb, K.xy), step(c.b, c.g));
+                vec4 q = mix(vec4(p.xyw, c.r), vec4(c.r, p.yzx), step(p.x, c.r));
+                float d = q.x - min(q.w, q.y);
+                return vec3(abs(q.z + (q.w - q.y) / (6.0 * d + 1e-10)), d / (q.x + 1e-10), q.x);
+            }
+            vec3 hsv2rgb(vec3 c) {
+                vec3 p = abs(fract(c.xxx + vec3(1.0, 2.0 / 3.0, 1.0 / 3.0)) * 6.0 - 3.0);
+                return c.z * mix(vec3(1.0), clamp(p - 1.0, 0.0, 1.0), c.y);
+            }
+
+            vec3 applyEdit(vec3 a) {
+                if (uEditMode < 0) return a;
+                vec3 e;
+                if (uEditMode == 0) e = a * uEditColor * 2.0;
+                else if (uEditMode == 2) {
+                    // Hue shift in display (gamma) space, where the color wheel looks even
+                    vec3 hsv = rgb2hsv(pow(clamp(a, 0.0, 1.0), vec3(1.0 / 2.2)));
+                    hsv.x = fract(hsv.x + uEditColor.x);
+                    hsv.y = clamp(hsv.y * uEditColor.y, 0.0, 1.0);
+                    hsv.z *= uEditBright;
+                    e = pow(clamp(hsv2rgb(hsv), 0.0, 1.0), vec3(2.2));
+                }
+                else {
+                    // Brightness of the original, about 0.2 for a typical cloth texture, mapped so that mid tones take
+                    // the chosen color as is and the shading (folds, seams) stays
+                    float lum = dot(a, vec3(0.2126, 0.7152, 0.0722));
+                    e = uEditColor * clamp(pow(lum / 0.2, 0.75), 0.0, 2.5) * uEditBright;
+                }
+                return clamp(mix(a, e, uEditAmount), 0.0, 1.0);
+            }
+
             void main() {
                 // Alpha test via alpha-to-coverage: fwidth sharpens the edge, so hair strands stay thin and don't vanish at a distance
                 float alpha = 1.0;
@@ -183,7 +227,8 @@ public sealed unsafe class ModelRenderer : IDisposable
                     if (uSkin) N = normalize(mix(Ng, N, uSkinBump));
                 }
 
-                vec3 albedo = applyTint(texture(uAlbedo, vUv).rgb) * uBaseColor;     // sRGB textures arrive linear
+                vec3 albedo = applyEdit(applyTint(texture(uAlbedo, vUv).rgb) * uBaseColor);     // sRGB textures arrive linear
+                if (uHighlight) albedo = mix(albedo, vec3(0.0, 0.55, 1.0), 0.65);
                 vec3 col;
                 if (uMode == 1) col = albedo;
                 else if (uMode == 2) col = pow(N * 0.5 + 0.5, vec3(2.2));
@@ -278,6 +323,11 @@ public sealed unsafe class ModelRenderer : IDisposable
         _uHdr = gl.GetUniformLocation(_prog, "uHdr");
         _uShadowPass = gl.GetUniformLocation(_prog, "uShadowPass");
         _uLightVP = gl.GetUniformLocation(_prog, "uLightVP");
+        _uEditMode = gl.GetUniformLocation(_prog, "uEditMode");
+        _uEditColor = gl.GetUniformLocation(_prog, "uEditColor");
+        _uEditAmount = gl.GetUniformLocation(_prog, "uEditAmount");
+        _uEditBright = gl.GetUniformLocation(_prog, "uEditBright");
+        _uHighlight = gl.GetUniformLocation(_prog, "uHighlight");
         gl.UseProgram(_prog);
         gl.Uniform1(gl.GetUniformLocation(_prog, "uAlbedo"), 0);
         gl.Uniform1(gl.GetUniformLocation(_prog, "uNormal"), 1);
@@ -501,7 +551,7 @@ public sealed unsafe class ModelRenderer : IDisposable
     /// </summary>
     public void RenderShadowMap(Matrix4x4 lightViewProj, int size, uint restoreFbo, int restoreW, int restoreH)
     {
-        if (Parts.Count == 0) return;
+        if (Parts.Count == 0 || Suppressed) return;
         if (_shadowSize != size)
         {
             if (_shadowFbo != 0) { _gl.DeleteFramebuffer(_shadowFbo); _gl.DeleteTexture(_shadowTex); }
@@ -540,7 +590,7 @@ public sealed unsafe class ModelRenderer : IDisposable
     public void Draw(Matrix4x4 viewProj, Vector3 camPos, Vector3 lightDir, float ambient, bool wireframe, bool normalMap, ViewMode mode,
         bool useColors = true, float specular = 1f, float roughScale = 1f, Matrix4x4? lightViewProj = null, bool hdr = false, float skinBump = 0.5f)
     {
-        if (Parts.Count == 0) return;
+        if (Parts.Count == 0 || Suppressed) return;
         _gl.UseProgram(_prog);
         _gl.Uniform1(_uHdr, hdr ? 1 : 0);
         _gl.Uniform1(_uShadowPass, 0);
@@ -595,10 +645,27 @@ public sealed unsafe class ModelRenderer : IDisposable
                 _gl.Uniform1(_uUseNormalMap, normalMap && mat.NormalKey is not null ? 1 : 0);
                 bool alphaTest = (mat.AlphaTest && mat.AtosKey is not null || mat.Surface != SurfaceKind.Opaque) && !wireframe;
                 _gl.Uniform1(_uSurface, (int)mat.Surface);
-                _gl.Uniform1(_uMetal, mat.Metallic);
+                string editKey = MaterialEditStore.MaterialKey(part.Label, mat.Name);
+                var edit = Edits is not null && Edits.TryGetValue(editKey, out var ed) && ed.Enabled ? ed : null;
+                _gl.Uniform1(_uEditMode, edit is null ? -1 : (int)edit.Mode);
+                if (edit is not null)
+                {
+                    var ec = edit.Mode == EditMode.Hue ? new Vector3(edit.Hue / 360f, edit.Saturation, 0) : edit.Linear;
+                    _gl.Uniform3(_uEditColor, ec.X, ec.Y, ec.Z);
+                    _gl.Uniform1(_uEditAmount, Math.Clamp(edit.Amount, 0, 1));
+                    _gl.Uniform1(_uEditBright, edit.Brightness);
+                }
+                _gl.Uniform1(_uHighlight, Highlight == editKey ? 1 : 0);
+                // Edited metal: at most about half. The preview lighting has no detailed environment to reflect, so full
+                // metal loses its diffuse color and reads as black instead of gold
+                _gl.Uniform1(_uMetal, edit?.Metallic is float em ? 0.55f * Math.Clamp(em, 0, 1) : mat.Metallic);
                 _gl.Uniform1(_uSkin, mat.Skin ? 1 : 0);
                 _gl.Uniform1(_uEye, mat.Eye ? 1 : 0);
-                _gl.Uniform1(_uRoughMul, mat.RoughnessMul);
+                // Gloss 1 = smooth as a mirror; the roughness map's detail is kept by scaling it
+                float roughMul = mat.RoughnessMul;
+                if (mat.Skin && Edits is not null && Edits.TryGetValue(MaterialEditStore.SkinKey, out var skinEdit) && skinEdit.Enabled)
+                    roughMul = ModelLoader.SkinRoughnessMul(mat.Detail * Math.Min(1, skinEdit.SkinRoughness), skinEdit.SkinRoughness, skinEdit.Sweat);
+                _gl.Uniform1(_uRoughMul, edit?.Gloss is float gloss ? roughMul * (1 - 0.92f * Math.Clamp(gloss, 0, 1)) : roughMul);
                 var bc = mat.BaseColor ?? Vector3.One;
                 _gl.Uniform3(_uBaseColor, bc.X, bc.Y, bc.Z);
                 _gl.Uniform1(_uSpecMul, mat.SpecMul);

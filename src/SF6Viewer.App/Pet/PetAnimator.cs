@@ -1,3 +1,4 @@
+using System.Numerics;
 using System.Text.RegularExpressions;
 using SF6Viewer.App.Rendering;
 using SF6Viewer.Formats.Motion;
@@ -39,6 +40,9 @@ public sealed partial class PetAnimator
     private bool _prevLoops;
     private float _prevFrame, _fade = 1;
     private MotionClip? _lastAction;
+    /// <summary>A move's first piece → the pieces played after it (see <see cref="Prune"/>)</summary>
+    private readonly Dictionary<MotionClip, List<MotionClip>> _chains = [];
+    private readonly Queue<MotionClip> _queue = new();
 
     private bool _pruned;
 
@@ -60,6 +64,15 @@ public sealed partial class PetAnimator
     public bool IsBusy => _curIsAttack;
     public bool IsCrouching => _crouched;
     public string CurrentName => _cur?.Name ?? "";
+    /// <summary>The motion list the current clip came from (e.g. "attack/normal"), for finding wrong animations</summary>
+    public string CurrentSource => _cur is not null && SourceOf(_cur) is { } s ? s : "";
+    public float CurrentFrame => _frame;
+    public float CurrentFrameCount => _cur?.FrameCount ?? 0;
+    /// <summary>Clips played most recently, newest first ("name  [list]")</summary>
+    public IReadOnlyList<string> History => _history;
+    private readonly List<string> _history = [];
+    private readonly Dictionary<MotionClip, string> _source = [];
+    private string? SourceOf(MotionClip c) { lock (_source) return _source.TryGetValue(c, out var s) ? s : null; }
     public int Count(PetAction a) => _clips.TryGetValue(a, out var l) ? l.Count : 0;
     /// <summary>0 on the ground, 1 at the top of a jump</summary>
     public float JumpArc
@@ -80,6 +93,29 @@ public sealed partial class PetAnimator
     [GeneratedRegex(@"^(.*_ATK_\d[A-Z]{2})_[BC]$", RegexOptions.IgnoreCase)]
     private static partial Regex RapidVariant();
 
+    /// <summary>Target-combo follow-ups ("ATK_2HP_TC", "ATK_5MP_TC2", "ATK_TC_5HP_5HK")</summary>
+    [GeneratedRegex(@"_TC(_|\d|$)", RegexOptions.IgnoreCase)]
+    private static partial Regex TargetCombo();
+
+    /// <summary>Pieces that go on from another one or need an opponent: loops, landings, hits and misses, the
+    /// opponent's side of a throw ("SPD_"), test clips</summary>
+    [GeneratedRegex(@"(^|_)(LOOP|AIR|END|LAND|HOLD|MISS|HIT|DMG|TEST|GUARD|SPD)(_|$)", RegexOptions.IgnoreCase)]
+    private static partial Regex Continuation();
+
+    /// <summary>A move's name without its strength and piece: "esf009_SPA_SPIRALARROW_EX_START" → "esf009_SPA_SPIRALARROW"</summary>
+    private static string Stem(string name)
+    {
+        var parts = name.Split('_').ToList();
+        while (parts.Count > 2 && PieceToken().IsMatch(parts[^1])) parts.RemoveAt(parts.Count - 1);
+        return string.Join('_', parts);
+    }
+
+    [GeneratedRegex(@"^(START|LOOP|AIR|END|LAND|HOLD|L|M|H|EX|OD|A|B|C|\d)$", RegexOptions.IgnoreCase)]
+    private static partial Regex PieceToken();
+
+    [GeneratedRegex(@"^[LRC]_(Toe|Foot|Ankle|Knee|Hip|Hand|Elbow|Head|Shoulder)$")]
+    private static partial Regex BodyJoint();
+
     [GeneratedRegex(@"_ATK_(\d)")]
     private static partial Regex AttackDirection();
 
@@ -90,7 +126,12 @@ public sealed partial class PetAnimator
         var lists = MotionCatalog.Find(vfs, character);
         List<MotionClip> Read(MotlistEntry e)
         {
-            try { return MotlistFile.Read(vfs.ReadFile(e.Path) ?? []); }
+            try
+            {
+                var clips = MotlistFile.Read(vfs.ReadFile(e.Path) ?? []);
+                lock (_source) foreach (var c in clips) _source[c] = e.Label;
+                return clips;
+            }
             catch { return []; }
         }
         static MotionClip? Named(List<MotionClip> clips, string suffix) =>
@@ -135,7 +176,7 @@ public sealed partial class PetAnimator
         AddFrom(PetAction.Taunt, e => e.Label.StartsWith("etc/provocative"), _ => true);
         AddFrom(PetAction.Attack, e => e.Label.StartsWith("attack/") || e.Label.StartsWith("basic/skill_"), _ => true);
         AddFrom(PetAction.Special, e => e.Label.StartsWith("specialskill/"),
-            c => !c.Name.Contains("LAND", StringComparison.OrdinalIgnoreCase));
+            _ => true);
         AddFrom(PetAction.Win, e => e.Label.StartsWith("etc/win"), _ => true);
 
         // Normals by numpad direction: "ATK_5HP" standing, "ATK_2MK" crouching, "ATK_8HK" jumping (7/9 = back/forward jump)
@@ -145,6 +186,9 @@ public sealed partial class PetAnimator
         // neutral crouch or stance, so on their own they look like a generic pose (Juri's 2LP_B). The base clip stays.
         var names = normals.Select(c => c.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
         normals = normals.Where(c => RapidVariant().Match(c.Name) is not { Success: true } m || !names.Contains(m.Groups[1].Value)).ToList();
+        // Target-combo follow-ups ("ATK_2HP_TC") go on from the previous hit's pose and some hit an opponent who isn't
+        // there; alone they jump in mid-motion (Cammy's and Manon's 2HP_TC)
+        normals = normals.Where(c => !TargetCombo().IsMatch(c.Name)).ToList();
         _atkCrouch = normals.Where(c => Dir(c) is 1 or 2 or 3).ToList();
         _atkAir = normals.Where(c => Dir(c) is 7 or 8 or 9).ToList();
         _atkStand = normals.Where(c => Dir(c) is 4 or 5 or 6).ToList();
@@ -169,6 +213,7 @@ public sealed partial class PetAnimator
         if (list.Count > 1 && pick == _lastAction) pick = list[_rng.Next(list.Count)];
         _lastAction = pick;
         Start(pick, Kind.Once, attack: true);
+        if (_chains.TryGetValue(pick, out var rest)) foreach (var n in rest) _queue.Enqueue(n);
     }
 
     /// <summary>A random attack, sometimes a special move.</summary>
@@ -200,7 +245,14 @@ public sealed partial class PetAnimator
 
     private void Start(MotionClip clip, Kind kind, bool attack, float frame = 0)
     {
+        _queue.Clear();
         if (_cur is not null) { _prev = _cur; _prevFrame = _frame; _prevLoops = _kind == Kind.Loop; _fade = 0; }
+        if (clip != _cur)
+        {
+            var entry = SourceOf(clip) is { } src ? $"{clip.Name}  [{src}]" : clip.Name;
+            _history.Insert(0, entry);
+            if (_history.Count > 8) _history.RemoveAt(_history.Count - 1);
+        }
         _cur = clip;
         _frame = frame;
         _kind = kind;
@@ -225,6 +277,62 @@ public sealed partial class PetAnimator
         _atkStand = _atkStand.Where(Full).ToList();
         _atkCrouch = _atkCrouch.Where(Full).ToList();
         _atkAir = _atkAir.Where(Full).ToList();
+        if (_idle is null) return;
+
+        // Special moves come in pieces: "SPIRALARROW_H" (on the ground into the slide), "_LOOP" (sliding, in the air),
+        // "_END" (back on the ground). Played alone, a piece starts or ends mid-air or mid-motion. So a move is
+        // played from its first piece through the pieces that follow it, and pieces that start in the air (Cammy's
+        // Cannon Strike, done from a jump; Hooligan follow-ups) or mid-move are never played on their own.
+        // Heights and poses come from body joints (the root and helper bones stay on the floor), relative to the
+        // stance's height.
+        var body = Enumerable.Range(0, skeleton.Count).Where(i => BodyJoint().IsMatch(skeleton.Names[i])).ToArray();
+        if (body.Length == 0) return;
+        Vector3[] Shape(MotionClip c, float f) { skeleton.Pose(c, f, true); return body.Select(b => skeleton.World[b].Translation).ToArray(); }
+        var idleShape = Shape(_idle, 0);
+        float ground = idleShape.Min(v => v.Y), height = idleShape.Max(v => v.Y) - ground;
+        if (height <= 0) return;
+        var crouchShape = _crouchLoop is not null ? Shape(_crouchLoop, 0) : idleShape;
+        float Dist(Vector3[] a, Vector3[] b) => MathF.Sqrt(a.Zip(b, Vector3.DistanceSquared).Average()) / height;
+        bool InAir(Vector3[] shape) => shape.Min(v => v.Y) - ground > height * 0.12f;
+
+        var starts = new Dictionary<MotionClip, Vector3[]>();
+        var ends = new Dictionary<MotionClip, Vector3[]>();
+        List<MotionClip> all;
+        lock (_clips) all = _clips.Values.SelectMany(l => l).Concat(_atkStand).Concat(_atkCrouch).Distinct().ToList();
+        foreach (var c in all) { starts[c] = Shape(c, 0); ends[c] = Shape(c, Math.Max(c.FrameCount - 1, 0)); }
+
+        // The piece after one: same motion list, same move name ("SPA_SPIRALARROW_LOOP" after "SPA_SPIRALARROW_H"),
+        // starting closest to where this one ends, and closer than the stance is (else the move is over)
+        MotionClip? Next(MotionClip c, List<MotionClip> chain)
+        {
+            var stem = Stem(c.Name);
+            var src = SourceOf(c);
+            float stop = Math.Min(Dist(ends[c], idleShape), Dist(ends[c], crouchShape));
+            if (!InAir(ends[c]) && stop < 0.2f) return null;
+            return all.Where(n => !chain.Contains(n) && SourceOf(n) == src && n.Name.StartsWith(stem + "_", StringComparison.OrdinalIgnoreCase)
+                                  && !n.Name.Contains("SPD_", StringComparison.OrdinalIgnoreCase))
+                      .Select(n => (n, d: Dist(ends[c], starts[n])))
+                      .Where(x => x.d < 0.25f && x.d < stop)
+                      .OrderBy(x => x.d).Select(x => x.n).FirstOrDefault();
+        }
+
+        _chains.Clear();
+        var log = Environment.GetEnvironmentVariable("SF6_DEBUG_PET") is not null;
+        bool Playable(MotionClip c)
+        {
+            if (_chains.ContainsKey(c)) return true;
+            if (InAir(starts[c]) || Continuation().IsMatch(c.Name)) { if (log) Console.WriteLine($"drop {c.Name}"); return false; }
+            var chain = new List<MotionClip> { c };
+            while (chain.Count < 5 && Next(chain[^1], chain) is { } n) chain.Add(n);
+            if (InAir(ends[chain[^1]])) { if (log) Console.WriteLine($"drop {c.Name} (ends in the air)"); return false; }
+            _chains[c] = chain.Skip(1).ToList();
+            if (log && chain.Count > 1) Console.WriteLine("chain " + string.Join(" > ", chain.Select(x => x.Name)));
+            return true;
+        }
+        lock (_clips)
+            foreach (var key in _clips.Keys.ToList()) _clips[key] = _clips[key].Where(Playable).ToList();
+        _atkStand = _atkStand.Where(Playable).ToList();
+        _atkCrouch = _atkCrouch.Where(Playable).ToList();
         if (Environment.GetEnvironmentVariable("SF6_DEBUG_PET") is not null)
             foreach (var (label, list) in new[] { ("stand", _atkStand), ("crouch", _atkCrouch), ("air", _atkAir) })
                 Console.WriteLine($"{label}: " + string.Join(" ", list.Select(c => $"{c.Name}({c.FrameCount})")));
@@ -287,7 +395,16 @@ public sealed partial class PetAnimator
         var clip = _cur!;
         _frame += dt * clip.FrameRate;
         float end = Math.Max(clip.FrameCount, 1);
-        if (_kind == Kind.Once && _frame >= end)
+        if (_kind == Kind.Once && _frame >= end && _queue.Count > 0)
+        {
+            // The next piece of the move: straight on, with only a short blend over the seam
+            var rest = _queue.ToArray();
+            Start(rest[0], Kind.Once, _curIsAttack);
+            foreach (var n in rest.Skip(1)) _queue.Enqueue(n);
+            _fade = 0.6f;
+            clip = _cur!;
+        }
+        else if (_kind == Kind.Once && _frame >= end)
         {
             _frame = end;
             (stance, stanceKind) = Stance();

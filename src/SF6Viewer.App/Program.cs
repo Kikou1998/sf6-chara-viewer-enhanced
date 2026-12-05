@@ -17,6 +17,45 @@ string[] cli = Environment.GetCommandLineArgs().Skip(1).ToArray();
 bool snapshotMode = cli.Length >= 4 && cli[0] == "--snapshot";
 // --uishot <out.png> [auto|zh|en] [char|motion|look|tools]: the whole window with its UI, offscreen (UI checks)
 bool uiShot = cli.Length >= 2 && cli[0] == "--uishot";
+// --editor [character costume color]: the mod color editor window (import / recolor / export a mod)
+bool editorMode = cli.Length > 0 && cli[0] == "--editor";
+(int, int, int)? editorStart = editorMode && cli.Length >= 4 && int.TryParse(cli[1], out var ec) && int.TryParse(cli[2], out var eco) && int.TryParse(cli[3], out var ecl) ? (ec, eco, ecl) : null;
+
+// --check [character]: loads every costume (color 1) without a window and prints the strict-mode errors (CpuModel.Errors)
+if (cli.Length > 0 && cli[0] == "--check")
+{
+    var root = SF6Viewer.App.Ui.ViewerSettings.Load().GameRoot;
+    using var vfs = SF6Viewer.Formats.Vfs.GameFileSystem.Open(root, SF6Viewer.Formats.Pak.PakKeys.TryLoad(Path.Combine(AppContext.BaseDirectory, "pak_keys.json")));
+    if (Environment.GetEnvironmentVariable("SF6_OVERLAY") is { } checkOverlay) vfs.SetOverlay(checkOverlay.Split(';'));
+    foreach (var (ch, costumes) in SF6Viewer.Formats.Vfs.CostumeScanner.Scan(vfs))
+    {
+        if (cli.Length > 1 && int.Parse(cli[1]) != ch) continue;
+        foreach (int co in costumes)
+        {
+            var preset = SF6Viewer.Formats.Rsz.CostumeColorPreset.Available(vfs, ch, co).Contains(1) ? SF6Viewer.Formats.Rsz.CostumeColorPreset.PresetPath(ch, co, 1) : null;
+            var m = SF6Viewer.App.Rendering.ModelLoader.Load(vfs, SF6Viewer.Formats.Vfs.CostumeScanner.Resolve(vfs, ch, co), new HashSet<string>(), preset);
+            Console.WriteLine($"esf{ch:000} {co:000}: {m.Errors.Count} errors, {m.Warnings.Count} warnings");
+            foreach (var e in m.Errors) Console.WriteLine("    " + e);
+        }
+    }
+    return;
+}
+
+// --export <character> <costume> <color> <outFolder> [modName]: exports the saved recolor of a costume as a mod (tests)
+if (cli.Length >= 5 && cli[0] == "--export")
+{
+    var root = SF6Viewer.App.Ui.ViewerSettings.Load().GameRoot;
+    using var vfs = SF6Viewer.Formats.Vfs.GameFileSystem.Open(root, SF6Viewer.Formats.Pak.PakKeys.TryLoad(Path.Combine(AppContext.BaseDirectory, "pak_keys.json")));
+    if (Environment.GetEnvironmentVariable("SF6_OVERLAY") is { } ovl) vfs.SetOverlay(ovl.Split(';'));
+    int ch = int.Parse(cli[1]), co = int.Parse(cli[2]), col = int.Parse(cli[3]);
+    var edits = SF6Viewer.App.Rendering.MaterialEditStore.Load(true).For(SF6Viewer.App.Rendering.MaterialEditStore.CostumeKey(ch, co));
+    var sw = System.Diagnostics.Stopwatch.StartNew();
+    var res = SF6Viewer.App.Editing.RecolorExporter.Run(new(vfs, ch, co, col > 0 ? SF6Viewer.Formats.Rsz.CostumeColorPreset.PresetPath(ch, co, col) : null, edits,
+        cli[4], cli.Length > 5 ? cli[5] : "Test Recolor", "tester", "", null, Environment.GetEnvironmentVariable("SF6_EXPORT_ONLY_RECOLOR") is null,
+        Environment.GetEnvironmentVariable("SF6_EXPORT_FORMAT") switch { "pak" => SF6Viewer.App.Editing.ExportFormat.Pak, "folder" => SF6Viewer.App.Editing.ExportFormat.Folder, _ => SF6Viewer.App.Editing.ExportFormat.Auto }), s => Console.WriteLine($"[{sw.Elapsed.TotalSeconds:F1}s] {s}"));
+    Console.WriteLine(res.Ok ? $"OK {res.ModFolder}" : "FAILED");
+    return;
+}
 
 // --pet [character costume color]: desktop pet window (see PetHost)
 if (cli.Length > 0 && cli[0] == "--pet") { SF6Viewer.App.DesktopPet.PetHost.Run(cli); return; }
@@ -25,7 +64,7 @@ var options = WindowOptions.Default with
 {
     IsVisible = !snapshotMode && !uiShot,
     Size = new Vector2D<int>(1600, 900),
-    Title = "SF6 Mod & Costume Viewer",
+    Title = editorMode ? "SF6 Mod Color Editor" : "SF6 Mod & Costume Viewer",
     API = new GraphicsAPI(ContextAPI.OpenGL, ContextProfile.Core, ContextFlags.ForwardCompatible, new APIVersion(3, 3)),
     Samples = 4,
 };
@@ -45,7 +84,7 @@ window.Load += () =>
     var uiSettings = SF6Viewer.App.Ui.ViewerSettings.Load();
     SF6Viewer.App.Ui.Loc.Set(uiShot && cli.Length > 2 ? cli[2] : uiSettings.Language);
     imgui = new ImGuiController(gl, window, input, () => SF6Viewer.App.Ui.Theme.Setup(uiSettings.GameRoot));
-    app = new ViewerApp(gl);
+    app = new ViewerApp(gl, editorStart, editorMode: editorMode || (uiShot && cli.Length > 3 && cli[3] == "mod"));
     if (uiShot) app.ForceTab = cli.Length > 3 ? cli[3] : "char";
 
     var keyboard = input.Keyboards.FirstOrDefault();

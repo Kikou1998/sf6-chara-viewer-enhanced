@@ -14,7 +14,8 @@ namespace SF6Viewer.App.Rendering;
 /// <param name="SoftAlpha">Hair: transparency is used as coverage (soft edges) instead of a hard cutoff</param>
 public sealed record CpuMaterial(string Name, string? AlbedoKey, string? NormalKey, string? AtosKey, bool TwoSided, bool AlphaTest, float AlphaRef,
     bool Hidden = false, string? CmaskKey = null, string? Cmask2Key = null, Vector4[]? Tint = null, bool WholeTint = false, bool SoftAlpha = false,
-    SurfaceKind Surface = SurfaceKind.Opaque, float Metallic = 0, bool Skin = false, float RoughnessMul = 1, bool Eye = false, Vector3? BaseColor = null, float SpecMul = 1, bool CmaskUv1 = false, bool TintLayers = false);
+    SurfaceKind Surface = SurfaceKind.Opaque, float Metallic = 0, bool Skin = false, float RoughnessMul = 1, bool Eye = false, Vector3? BaseColor = null, float SpecMul = 1, bool CmaskUv1 = false, bool TintLayers = false,
+    float? Detail = null, float SkinRoughnessProp = 1, float SkinSweat = 0);
 
 /// <summary>Sheer = see-through cloth (ATOS red is opacity); Glass = mostly clear and glossy.</summary>
 public enum SurfaceKind { Opaque = 0, Sheer = 1, Glass = 2 }
@@ -32,6 +33,8 @@ public sealed class CpuPart
     /// <summary>The game's physics settings for this part (hair / cloth strands, jiggle, collision shapes), if any.</summary>
     public ChainFile? Chain { get; init; }
     public string? ChainPath { get; init; }
+    /// <summary>The material file read for this part (null when it had none and materials were borrowed)</summary>
+    public string? MdfPath { get; init; }
 }
 
 public sealed class CpuModel
@@ -40,6 +43,17 @@ public sealed class CpuModel
     /// <summary>Textures read in this load (key → data). Textures already on the GPU are not read again.</summary>
     public Dictionary<string, LoadedTexture> NewTextures { get; } = [];
     public List<string> Warnings { get; } = [];
+    /// <summary>
+    /// The warnings that commonly make the game itself show no character (strict mode hides the model for them):
+    /// a file that doesn't parse, mesh materials its .mdf2 doesn't define, a missing material file or texture,
+    /// a physics file of the wrong version. The viewer otherwise works around them.
+    /// </summary>
+    public List<string> Errors { get; } = [];
+
+    public void Fatal(string text)
+    {
+        lock (Warnings) { Warnings.Add(text); Errors.Add(text); }
+    }
     public Vector3 BoundsMin = new(float.MaxValue), BoundsMax = new(float.MinValue);
 }
 
@@ -49,7 +63,7 @@ public sealed class CpuModel
 /// </summary>
 public static class ModelLoader
 {
-    private static readonly string[] AlbedoTypes = ["BaseDielectricMap", "BaseAnisoShiftMap", "BaseMetalMap", "BaseAlphaMap", "BaseColorMap"];
+    public static readonly string[] AlbedoTypes = ["BaseDielectricMap", "BaseAnisoShiftMap", "BaseMetalMap", "BaseAlphaMap", "BaseColorMap"];
     private static readonly string[] NormalTypes = ["NormalRoughnessCavityMap", "NormalRoughnessMap", "NormalRoughnessTranslucentMap"];
     private static readonly string[] AtosTypes = ["AlphaTranslucentOcclusionSSSMap", "AlphaTranslucentOcclusionCavityMap"];
 
@@ -61,10 +75,6 @@ public static class ModelLoader
         return bits.Length >= 3 && int.TryParse(bits[2], out int n) ? n : -1;
     }
 
-    /// <summary>
-    /// Skin gloss. The game layers detail maps whose roughness is a material property (vanilla 0.3; "oil skin" mods set
-    /// 0 - 0.1) and adds sweat (Sweat_Rate). Approximated as a multiplier on the NRRC roughness.
-    /// </summary>
     /// <summary>The same part's material file from another costume of the character that covers the most of these material names.</summary>
     private static (string path, List<MdfMaterial> mats)? FallbackMdf(GameFileSystem vfs, string mdfPath, IReadOnlyList<string> names)
     {
@@ -106,17 +116,27 @@ public static class ModelLoader
         return Math.Clamp(MathF.Max(c[0], MathF.Max(c[1], c[2])) / 0.5f, 0.2f, 1.2f);
     }
 
-    private static float SkinRoughness(MdfMaterial m)
+    /// <summary>
+    /// Skin gloss. The game layers detail maps whose roughness is a material property (vanilla 0.3; "oil skin" mods set
+    /// 0 - 0.1), scales by the skin's Roughness property (vanilla 1; oil-skin mods 0.5, "shine" 0.75) and adds sweat
+    /// (Sweat_Rate). Approximated as a multiplier on the NRRC roughness.
+    /// </summary>
+    public static float SkinRoughnessMul(float? detail, float roughness, float sweat)
+    {
+        float mul = detail is float d ? 0.5f + Math.Clamp(d, 0, 1) : 1;   // detail 0.3 → 0.8, 0 → 0.5
+        mul *= Math.Clamp(roughness, 0.05f, 2f);
+        if (sweat > 0) mul /= 1 + Math.Min(sweat, 2) * 0.35f;              // sweaty / oiled skin
+        return mul;
+    }
+
+    private static (float? detail, float roughness, float sweat) SkinProps(MdfMaterial m, bool skin)
     {
         var detail = m.Properties.Where(p => p.Key.Contains("DetailMap", StringComparison.OrdinalIgnoreCase)
                                              && p.Key.EndsWith("_Roughness", StringComparison.OrdinalIgnoreCase) && p.Value.Length > 0)
                                  .Select(p => p.Value[0]).ToList();
-        if (detail.Count == 0) return 1;
-        float d = Math.Clamp(detail.Average(), 0, 1);
-        float mul = 0.5f + d;                                         // 0.3 → 0.8, 0 → 0.5
-        if (m.Properties.TryGetValue("Sweat_Rate", out var sw) && sw.Length > 0 && sw[0] > 0)
-            mul /= 1 + Math.Min(sw[0], 2) * 0.35f;                     // sweaty / oiled skin
-        return mul;
+        float rough = skin && m.Properties.TryGetValue("Roughness", out var r) && r.Length > 0 ? r[0] : 1;
+        float sweat = m.Properties.TryGetValue("Sweat_Rate", out var sw) && sw.Length > 0 ? sw[0] : 0;
+        return (detail.Count > 0 ? detail.Average() : null, rough, sweat);
     }
 
     /// <summary>Slots with BlendRate 0 count as off, except on hair: Manon 003 color 1's back hair and braid are pink in
@@ -139,7 +159,8 @@ public static class ModelLoader
     public static string TextureKey(FileLocation loc) => $"{loc.Container}|{loc.Path}|{loc.TimestampUtc.Ticks}";
 
     /// <param name="presetPath">Color preset (cmd_NNN.user.2) path, or null for no tint</param>
-    public static CpuModel Load(GameFileSystem vfs, IReadOnlyList<CostumePart> parts, IReadOnlySet<string> gpuTextureKeys, string? presetPath = null)
+    /// <param name="readTextures">false: materials and meshes only (the mod exporter reads the textures it needs itself)</param>
+    public static CpuModel Load(GameFileSystem vfs, IReadOnlyList<CostumePart> parts, IReadOnlySet<string> gpuTextureKeys, string? presetPath = null, bool readTextures = true)
     {
         var model = new CpuModel();
         var texturesToRead = new ConcurrentDictionary<string, FileLocation>();
@@ -178,21 +199,25 @@ public static class ModelLoader
 
                 List<MdfMaterial> mdf = [];
                 var mdfPath = part.MdfPath ?? Sf6Paths.MdfForMesh(part.MeshPath);
-                if (vfs.ReadFile(mdfPath) is { } mdfBytes) mdf = Mdf2File.Read(mdfBytes);
+                bool hasMdf = false;
+                if (vfs.ReadFile(mdfPath) is { } mdfBytes) { mdf = Mdf2File.Read(mdfBytes); hasMdf = true; }
                 // No material file (a mod that only ships the mesh, or a broken pak entry), or materials missing from it:
                 // borrow from the same part of the character's other costumes, the one that knows most of the names
                 var missing = mesh.MaterialNames.Where(n => mdf.All(x => x.Name != n)).ToHashSet();
                 if (missing.Count > 0 && FallbackMdf(vfs, mdfPath, mesh.MaterialNames) is { } fb)
                 {
                     mdf.AddRange(fb.mats.Where(x => missing.Contains(x.Name)));
-                    model.Warnings.Add(mdf.Count == fb.mats.Count(x => missing.Contains(x.Name))
+                    bool noMdf = mdf.Count == fb.mats.Count(x => missing.Contains(x.Name));
+                    // No .mdf2 at all next to the mesh happens in vanilla too (Luke 003's and Manon 002's heads, Lily 005's
+                    // hair): the game finds the material elsewhere, so only a mismatch with an existing one counts as broken
+                    (noMdf ? (Action<string>)model.Warnings.Add : model.Fatal)(noMdf
                         ? $"{part.Label}: no material file, using {Path.GetFileName(fb.path)}"
                         // The mod's mesh names materials its .mdf2 doesn't define: the mod's own .mdf2 (usually a
                         // required option in Fluffy) isn't installed, so the game can't map them to the mod's textures either
                         : $"{part.Label}: {missing.Count} of {mesh.MaterialNames.Count} mesh materials are not in {Path.GetFileName(mdfPath)}"
                           + $" ({vfs.Locate(mdfPath)?.Origin}). A required mod option (its .mdf2) is probably not installed. Borrowed from {Path.GetFileName(fb.path)}.");
                 }
-                else if (mdf.Count == 0) model.Warnings.Add($"{part.Label}: no material file ({Path.GetFileName(mdfPath)})");
+                else if (mdf.Count == 0) model.Fatal($"{part.Label}: no material file ({Path.GetFileName(mdfPath)})");
 
                 int partNumber = PartNumber(part.MeshPath);
                 CostumeColorPreset? sourcePreset = null;
@@ -209,7 +234,7 @@ public static class ModelLoader
                         var p = m.FindTexture(types);
                         if (p is null || p.StartsWith("systems/rendering/", StringComparison.OrdinalIgnoreCase)) return null;
                         var loc = Sf6Paths.ResolveTexture(vfs, p);
-                        if (loc is null) { lock (model.Warnings) model.Warnings.Add($"Texture not found: {p}"); return null; }
+                        if (loc is null) { model.Fatal($"Texture not found: {p}"); return null; }
                         var key = TextureKey(loc);
                         if (!gpuTextureKeys.Contains(key)) texturesToRead.TryAdd(key, loc);
                         return key;
@@ -277,10 +302,12 @@ public static class ModelLoader
                     if (Environment.GetEnvironmentVariable("SF6_DEBUG_TINT") is not null)
                         Console.WriteLine($"tint {part.Label} {matName}: " + (tint is null ? "none" : string.Join(" ", tint.Select(v => $"({v.X:F2},{v.Y:F2},{v.Z:F2})x{v.W:F1}"))) + $" cmask={cmask is not null}");
                     bool wholeTint = tint is not null && cmask is null && m.ShaderPath.Contains("Hair", StringComparison.OrdinalIgnoreCase);
+                    bool isSkin = Has("Character_Body") || Has("Character_Face");
+                    var (detail, skinRough, sweat) = SkinProps(m, isSkin);
                     mats.Add(new CpuMaterial(matName, Key(AlbedoTypes), Key(NormalTypes), Key(AtosTypes), m.TwoSided, m.AlphaTest, alphaRef, hidden,
                         cmask, cmask2, tint, wholeTint, SoftAlpha: m.ShaderPath.Contains("Hair", StringComparison.OrdinalIgnoreCase),
-                        Surface: surface, Metallic: metallic, Skin: Has("Character_Body") || Has("Character_Face"),
-                        RoughnessMul: SkinRoughness(m), Eye: Has("Character_Eye"), BaseColor: BaseColorOf(m), SpecMul: HairSpecular(m),
+                        Surface: surface, Metallic: metallic, Skin: isSkin,
+                        RoughnessMul: SkinRoughnessMul(detail, skinRough, sweat), Detail: detail, SkinRoughnessProp: skinRough, SkinSweat: sweat, Eye: Has("Character_Eye"), BaseColor: BaseColorOf(m), SpecMul: HairSpecular(m),
                         CmaskUv1: m.Properties.TryGetValue("CustomizeColor_UseSecondaryUV", out var su) && su.Length > 0 && su[0] > 0.5f,
                         TintLayers: m.Properties.TryGetValue("CustomizeColor_BlendSwitch", out var bs) && bs.Length > 0 && bs[0] < 0.5f));
                 }
@@ -296,17 +323,17 @@ public static class ModelLoader
                     {
                         if (vfs.ReadFile(cand) is not { } cb) continue;
                         try { chain = ChainFile.Read(cb); chainPath = cand; }
-                        catch (Exception ex) { model.Warnings.Add($"{part.Label}: physics file: {ex.Message}"); }
+                        catch (Exception ex) { model.Fatal($"{part.Label}: physics file: {ex.Message}"); }
                         break;
                     }
                 }
-                model.Parts.Add(new CpuPart { Label = part.Label, MeshPath = part.MeshPath, Location = part.Location, Mesh = mesh, Materials = mats, Chain = chain, ChainPath = chainPath });
+                model.Parts.Add(new CpuPart { Label = part.Label, MeshPath = part.MeshPath, Location = part.Location, Mesh = mesh, Materials = mats, Chain = chain, ChainPath = chainPath, MdfPath = hasMdf ? mdfPath : null });
                 model.BoundsMin = Vector3.Min(model.BoundsMin, mesh.BoundsMin);
                 model.BoundsMax = Vector3.Max(model.BoundsMax, mesh.BoundsMax);
             }
             catch (Exception ex)
             {
-                model.Warnings.Add($"{part.Label}: {ex.Message}");
+                model.Fatal($"{part.Label}: {ex.Message}");
             }
         }
 
@@ -317,6 +344,7 @@ public static class ModelLoader
             foreach (var t in bodySkinFromFace) t[0] = skin;
         }
 
+        if (!readTextures) return model;
         // Read and parse textures in parallel (pak reads are serialized; decompression and parsing run in parallel)
         var loaded = new ConcurrentDictionary<string, LoadedTexture>();
         Parallel.ForEach(texturesToRead, new ParallelOptions { MaxDegreeOfParallelism = Math.Max(2, Environment.ProcessorCount / 2) }, kv =>
@@ -336,7 +364,7 @@ public static class ModelLoader
             }
             catch (Exception ex)
             {
-                lock (model.Warnings) model.Warnings.Add($"{Path.GetFileName(kv.Value.Path)}: {ex.Message}");
+                model.Fatal($"{Path.GetFileName(kv.Value.Path)}: {ex.Message}");
             }
         });
         foreach (var kv in loaded) model.NewTextures[kv.Key] = kv.Value;

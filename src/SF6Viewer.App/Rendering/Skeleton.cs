@@ -506,7 +506,7 @@ public sealed class Skeleton
     private float[] _restLen = [];          // Havok particle: rest distance to its physics parent
     private int[] _physOrder = [];          // every bone at or below a simulated bone, parents first
     private int[] _tailChild = [];          // simulated bone → child whose position is the tail (-1: none)
-    private float[] _spring = [], _damp = [], _maxAngle = [], _colRadius = [], _jiggleRange = [], _follow = [];
+    private float[] _spring = [], _damp = [], _maxAngle = [], _colRadius = [], _jiggleRange = [], _jigSpring = [], _follow = [];
     private Vector3[] _gravity = [];        // m/s², already multiplied by the node's gravity coefficient
     private int[] _colSet = [];             // index into _colliders sets (-1: no collision)
     private readonly List<List<Collider>> _colliders = [];
@@ -530,7 +530,7 @@ public sealed class Skeleton
         _havok = new bool[n];
         _restLen = new float[n];
         _tailChild = Enumerable.Repeat(-1, n).ToArray();
-        _spring = new float[n]; _damp = new float[n]; _maxAngle = new float[n]; _colRadius = new float[n]; _jiggleRange = new float[n]; _follow = new float[n];
+        _spring = new float[n]; _damp = new float[n]; _maxAngle = new float[n]; _colRadius = new float[n]; _jiggleRange = new float[n]; _jigSpring = new float[n]; _follow = new float[n];
         _gravity = new Vector3[n];
         _colSet = Enumerable.Repeat(-1, n).ToArray();
         _colliders.Clear();
@@ -594,12 +594,21 @@ public sealed class Skeleton
                         int b = bones[k];
                         if (node.Jiggle is { } jg)
                         {
-                            // Jiggle: the bone itself wobbles inside a small range around its animated position
+                            // Jiggle: the bone itself wobbles inside a small range around its animated position, and it also
+                            // swings toward its end node within the node's angle limit. Jiggle mods mostly raise that limit
+                            // (bust 5° → 25°) and the setting's spring/damping, so those drive the swing.
                             simulated[b] = true;
                             _jiggleRange[b] = MathF.Max(jg.Range.X, MathF.Max(jg.Range.Y, jg.Range.Z));
                             _gravity[b] = grav * jg.GravityCoef;
                             _damp[b] = Math.Clamp(st?.Damping ?? 0.1f, 0.02f, 0.9f);
-                            _spring[b] = MathF.Max(st?.SpringForce ?? 0, 0.15f);
+                            _jigSpring[b] = MathF.Max(st?.SpringForce ?? 0, 0.15f);
+                            if (k == bones.Count - 1) continue;
+                            _tailChild[b] = bones[k + 1];
+                            // A little spring even at 0, so the swing settles back instead of resting at the limit
+                            _spring[b] = Math.Clamp(st?.SpringForce ?? 0f, 0.03f, 1f);
+                            float jl = node.AngleLimitRad;
+                            _maxAngle[b] = jl > 1e-4f ? MathF.Min(jl, MathF.PI * 0.75f) : 10f * MathF.PI / 180f;
+                            _colSet[b] = -1;
                             continue;
                         }
                         if (k == bones.Count - 1) continue;            // the tip node has no segment of its own
@@ -839,7 +848,7 @@ public sealed class Skeleton
                 if (reset) _jig[i] = _prevJig[i] = home;
                 else
                 {
-                    var next = _jig[i] + (_jig[i] - _prevJig[i]) * (1f - _damp[i]) + (home - _jig[i]) * _spring[i] + _gravity[i] * gravityScale * dt2;
+                    var next = _jig[i] + (_jig[i] - _prevJig[i]) * (1f - _damp[i]) + (home - _jig[i]) * _jigSpring[i] + _gravity[i] * gravityScale * dt2;
                     var off = next - home;
                     float range = _jiggleRange[i] * amount, ol = off.Length();
                     if (ol > range) next = home + off * (range / ol);

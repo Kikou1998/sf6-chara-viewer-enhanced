@@ -117,15 +117,69 @@ public sealed partial class GameFileSystem : IDisposable
         return null;
     }
 
+    // ------------------------------------------------------------ imported mod (not installed)
+
+    private List<string> _overlayDirs = [];
+    private List<PakFile> _overlayPaks = [];
+
+    /// <summary>Folders of an imported mod (each holding natives/ and/or .pak files), read before the game's files</summary>
+    public IReadOnlyList<string> OverlayDirs => _overlayDirs;
+
+    /// <summary>
+    /// Shows a mod without installing it: its loose files and paks win over everything else, as if it were the
+    /// last mod installed. Several folders = several options of one mod; the first wins. Empty / null removes it.
+    /// </summary>
+    public void SetOverlay(IEnumerable<string>? dirs)
+    {
+        foreach (var p in _overlayPaks) p.Dispose();
+        _overlayPaks = [];
+        _overlayDirs = (dirs ?? []).Where(Directory.Exists).Select(Path.GetFullPath).ToList();
+        foreach (var dir in _overlayDirs)
+            foreach (var path in Directory.EnumerateFiles(dir, "*.pak", SearchOption.TopDirectoryOnly).OrderByDescending(f => f, StringComparer.OrdinalIgnoreCase))
+            {
+                try { _overlayPaks.Add(PakFile.Open(path, _keys)); }
+                catch (Exception ex) { Warnings.Add($"{Path.GetFileName(path)}: {ex.Message}"); }
+            }
+    }
+
+    private string? OverlayFile(string vpath)
+    {
+        foreach (var dir in _overlayDirs)
+        {
+            var f = Path.Combine(dir, vpath.Replace('/', Path.DirectorySeparatorChar));
+            if (File.Exists(f)) return f;
+        }
+        return null;
+    }
+
+    private PakFile? OverlayPakWith(ulong hash) => _overlayPaks.FirstOrDefault(p => p.Contains(hash));
+
     public FileLocation? Locate(string vpath)
     {
         vpath = PathUtil.Normalize(vpath);
+        if (OverlayFile(vpath) is { } of) return new FileLocation(vpath, FileOrigin.Loose, of, File.GetLastWriteTimeUtc(of));
+        if (_overlayPaks.Count > 0 && OverlayPakWith(Murmur3.PathHash(vpath)) is { } op) return new FileLocation(vpath, FileOrigin.Pak, op.FilePath, op.LastWriteTimeUtc);
         var loose = LoosePath(vpath);
         var pak = LooseFirst && File.Exists(loose) ? null : PakWith(Murmur3.PathHash(vpath));
         if (pak is not null) return new FileLocation(vpath, FileOrigin.Pak, pak.FilePath, pak.LastWriteTimeUtc);
         if (File.Exists(loose)) return new FileLocation(vpath, FileOrigin.Loose, loose, File.GetLastWriteTimeUtc(loose));
         return null;
     }
+
+    /// <summary>
+    /// Where a file comes from a mod rather than the game: a loose file (Fluffy's usual install), an imported mod, or a
+    /// mod pak. Fluffy installs pak mods as the next re_chunk_000.pak.patch_NNN.pak, just like game updates; a mod pak
+    /// holds a few hundred files at most, while the game's own paks hold thousands.
+    /// </summary>
+    public bool IsModFile(FileLocation loc)
+    {
+        if (loc.Origin == FileOrigin.Loose) return true;
+        if (_overlayPaks.Any(p => p.FilePath == loc.Container)) return true;
+        var pak = _paks.FirstOrDefault(p => p.FilePath == loc.Container);
+        return pak is not null && pak.Entries.Count < ModPakMaxEntries && !Path.GetFileName(pak.FilePath).Equals("re_chunk_000.pak", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private const int ModPakMaxEntries = 3000;
 
     /// <summary>A loose file the game never reads, because a pak still has a valid entry for its path.</summary>
     public bool IsShadowedLoose(string vpath)
@@ -139,6 +193,13 @@ public sealed partial class GameFileSystem : IDisposable
     public byte[]? ReadFile(string vpath)
     {
         vpath = PathUtil.Normalize(vpath);
+        if (OverlayFile(vpath) is { } of) return File.ReadAllBytes(of);
+        if (_overlayPaks.Count > 0)
+        {
+            ulong h = Murmur3.PathHash(vpath);
+            foreach (var pak in _overlayPaks)
+                if (pak.Entries.TryGetValue(h, out var entry)) return pak.Read(entry);
+        }
         var loose = LoosePath(vpath);
         bool hasLoose = File.Exists(loose);
         if (!(hasLoose && LooseFirst))
@@ -160,6 +221,8 @@ public sealed partial class GameFileSystem : IDisposable
 
     public void Dispose()
     {
+        foreach (var p in _overlayPaks) p.Dispose();
+        _overlayPaks.Clear();
         foreach (var p in _paks) p.Dispose();
         _paks.Clear();
     }

@@ -15,7 +15,7 @@ namespace SF6Viewer.App;
 /// App state and UI. Reload() follows the hot-reload contract: camera, selection, and part visibility all stay
 /// in this object; only resources read from disk are rebuilt (and unchanged textures are not even re-read).
 /// </summary>
-public sealed class ViewerApp : IDisposable
+public sealed partial class ViewerApp : IDisposable
 {
 
     private readonly GL _gl;
@@ -36,6 +36,8 @@ public sealed class ViewerApp : IDisposable
     private bool _reloadQueued, _frameOnLoad;
     private readonly Stopwatch _loadTimer = new();
     private List<string> _warnings = [];
+    private List<string> _errors = [];
+    private readonly MaterialEditStore _edits;
     private Vector3 _boundsMin, _boundsMax;
     private readonly PostProcess _post;
     private string _manualMeshInput;
@@ -111,11 +113,13 @@ public sealed class ViewerApp : IDisposable
     public Func<string?> GetClipboard { get; set; } = () => null;
 
     /// <param name="initial">Character, costume and color to open instead of the last one used</param>
-    public ViewerApp(GL gl, (int character, int costume, int color)? initial = null, bool petMode = false)
+    public ViewerApp(GL gl, (int character, int costume, int color)? initial = null, bool petMode = false, bool editorMode = false)
     {
         _gl = gl;
         PetMode = petMode;
-        if (petMode) _settings.ReadOnly = true;
+        EditorMode = editorMode;
+        if (petMode || editorMode) _settings.ReadOnly = true;   // the main viewer owns viewer_settings.json
+        _edits = MaterialEditStore.Load(readOnly: petMode);   // the pet shows the recolors too
         if (initial is { } sel) (_settings.LastCharacter, _settings.LastCostume, _settings.LastColor) = sel;
         _grid = new GridRenderer(gl);
         _model = new ModelRenderer(gl);
@@ -147,6 +151,8 @@ public sealed class ViewerApp : IDisposable
         {
             var keys = PakKeys.TryLoad(Path.Combine(AppContext.BaseDirectory, "pak_keys.json"));
             _vfs = GameFileSystem.Open(_settings.GameRoot, keys);
+            if (Environment.GetEnvironmentVariable("SF6_OVERLAY") is { } ovl) _vfs.SetOverlay(ovl.Split(';'));   // tests: an exported mod, as if installed
+            if (EditorMode && Environment.GetEnvironmentVariable("SF6_IMPORT") is { } imp) { _catalog = CostumeScanner.Scan(_vfs); Import(imp); return; }   // tests
             _catalog = CostumeScanner.Scan(_vfs);
             _status = Loc.F("Loaded {0} paks, found {1} characters", _vfs.Paks.Count, _catalog.Count);
             _settings.Save();
@@ -171,6 +177,7 @@ public sealed class ViewerApp : IDisposable
         if (_settings.LastColor >= 0 && !_colors.Contains(_settings.LastColor))
             _settings.LastColor = _colors.Contains(1) ? 1 : _colors.Count > 0 ? _colors[0] : -1;
         var preset = _settings.LastColor >= 0 ? CostumeColorPreset.PresetPath(character, costume, _settings.LastColor) : null;
+        _model.Edits = _edits.For(MaterialEditStore.CostumeKey(character, costume));
         StartLoad(CostumeScanner.Resolve(_vfs, character, costume), frame, preset);
     }
 
@@ -182,6 +189,7 @@ public sealed class ViewerApp : IDisposable
         if (loc is null) { _status = Loc.F("File not found: {0}", vpath); return; }
         _settings.LastManualMesh = _manualMeshInput = vpath;
         _source = Source.Manual;
+        _model.Edits = null;
         StartLoad([new CostumePart(Path.GetFileName(vpath), vpath, loc)], frame);
     }
 
@@ -210,6 +218,7 @@ public sealed class ViewerApp : IDisposable
             var m = task.Result;
             _model.Apply(m, _settings.MaxTextureSize);
             _warnings = m.Warnings;
+            _errors = m.Errors;
             if (m.Parts.Count > 0) (_boundsMin, _boundsMax) = (m.BoundsMin, m.BoundsMax);
             if (_frameOnLoad && m.Parts.Count > 0) FrameModel(m.BoundsMin, m.BoundsMax);
             int tris = _model.Parts.Sum(p => p.Triangles);
@@ -227,6 +236,7 @@ public sealed class ViewerApp : IDisposable
     /// <summary>F5 / Reload button. Keeps the camera, selection, and part visibility; only changed files are re-read.</summary>
     public void Reload()
     {
+        if (Exporting) return;   // the export is reading the game files
         if (_vfs is null) { OpenGame(); return; }
         if (_loading is not null) { _reloadQueued = true; return; }
 
@@ -275,6 +285,10 @@ public sealed class ViewerApp : IDisposable
         double now = _clock.Elapsed.TotalSeconds;
         float dt = (float)Math.Min(now - _lastFrameTime, 0.1);
         _lastFrameTime = now;
+        _edits.SaveIfChanged();
+        TakeExportScreenshot();
+        // Strict mode: no model when files have problems that commonly make the game show none
+        _model.Suppressed = _settings.StrictMode && !PetMode && _errors.Count > 0 && _loading is null;
         if (Pet is not null) Pet.Update(dt, _model.Skeleton);
         else _anim.Update(dt, _model.Skeleton);
         if (_settings.Physics) _model.Skeleton.Simulate(dt, _settings.PhysicsAmount, _settings.PhysicsGravityScale);
@@ -349,16 +363,33 @@ public sealed class ViewerApp : IDisposable
         DrawHeader();
         if (ImGui.BeginTabBar("tabs", ImGuiTabBarFlags.FittingPolicyResizeDown))
         {
-            if (Theme.Tab(Loc.T("Character") + "##tchar", TabFlags("char"))) { Scroll("c", DrawCharacterTab); ImGui.EndTabItem(); }
-            if (Theme.Tab(Loc.T("Motion") + "##tmot", TabFlags("motion"))) { Scroll("m", () => { _anim.DrawUi(_vfs, _model.Skeleton); DrawPhysics(); }); ImGui.EndTabItem(); }
-            if (Theme.Tab(Loc.T("Look") + "##tlook", TabFlags("look"))) { Scroll("l", DrawLook); ImGui.EndTabItem(); }
-            if (Theme.Tab(Loc.T("Tools") + "##ttools", _vfs is null && ForceTab is null ? ImGuiTabItemFlags.SetSelected : TabFlags("tools")))
-            { Scroll("t", DrawTools); ImGui.EndTabItem(); }
+            bool recolorOpen = false;
+            if (EditorMode)
+            {
+                // Mod color editor window: the workflow tabs first
+                if (Theme.Tab(Loc.T("Mod") + "##tmod", TabFlags("mod"))) { Scroll("x", DrawModTab); ImGui.EndTabItem(); }
+                if (Theme.Tab(Loc.T("Recolor") + "##trecolor", TabFlags("recolor"))) { Scroll("r", DrawRecolorTab); ImGui.EndTabItem(); recolorOpen = true; }
+                if (Theme.Tab(Loc.T("Character") + "##tchar", TabFlags("char"))) { Scroll("c", DrawCharacterTab); ImGui.EndTabItem(); }
+                if (Theme.Tab(Loc.T("Look") + "##tlook", TabFlags("look"))) { Scroll("l", DrawLook); ImGui.EndTabItem(); }
+            }
+            else
+            {
+                if (Theme.Tab(Loc.T("Character") + "##tchar", TabFlags("char"))) { Scroll("c", DrawCharacterTab); ImGui.EndTabItem(); }
+                if (Theme.Tab(Loc.T("Motion") + "##tmot", TabFlags("motion"))) { Scroll("m", () => { _anim.DrawUi(_vfs, _model.Skeleton); DrawPhysics(); }); ImGui.EndTabItem(); }
+                if (Theme.Tab(Loc.T("Look") + "##tlook", TabFlags("look"))) { Scroll("l", DrawLook); ImGui.EndTabItem(); }
+                if (Theme.Tab(Loc.T("Recolor") + "##trecolor", TabFlags("recolor"))) { Scroll("r", DrawRecolorTab); ImGui.EndTabItem(); recolorOpen = true; }
+                if (Theme.Tab(Loc.T("Tools") + "##ttools", _vfs is null && ForceTab is null ? ImGuiTabItemFlags.SetSelected : TabFlags("tools")))
+                { Scroll("t", DrawTools); ImGui.EndTabItem(); }
+            }
+            if (!recolorOpen) _model.Highlight = null;
             ImGui.EndTabBar();
         }
-        // Desktop pet: a big card always at the bottom of the panel
-        ImGui.SetCursorPosY(ImGui.GetWindowHeight() - ImGui.GetStyle().WindowPadding.Y - PetCardHeight);
-        DrawPetCard();
+        // Desktop pet: a big card always at the bottom of the panel (not in the editor window)
+        if (!EditorMode)
+        {
+            ImGui.SetCursorPosY(ImGui.GetWindowHeight() - ImGui.GetStyle().WindowPadding.Y - PetCardHeight);
+            DrawPetCard();
+        }
         ImGui.End();
 
         DrawViewportOverlay(panelW);
@@ -398,9 +429,9 @@ public sealed class ViewerApp : IDisposable
         if (clicked) LaunchPet();
     }
 
-    private static void Scroll(string id, Action body)
+    private void Scroll(string id, Action body)
     {
-        ImGui.BeginChild("scroll" + id, new Vector2(0, -(PetCardHeight + ImGui.GetStyle().ItemSpacing.Y)), ImGuiChildFlags.None, ImGuiWindowFlags.None);
+        ImGui.BeginChild("scroll" + id, new Vector2(0, EditorMode ? 0 : -(PetCardHeight + ImGui.GetStyle().ItemSpacing.Y)), ImGuiChildFlags.None, ImGuiWindowFlags.None);
         ImGui.PushStyleColor(ImGuiCol.ChildBg, new Vector4(0.12f, 0.125f, 0.145f, 1f));
         body();
         ImGui.PopStyleColor();
@@ -465,6 +496,25 @@ public sealed class ViewerApp : IDisposable
             var c = new Vector2(panelW + freeW / 2, io.DisplaySize.Y / 2);
             dl.AddRectFilled(c - sz / 2 - new Vector2(18, 10), c + sz / 2 + new Vector2(18, 10), ImGui.GetColorU32(new Vector4(0, 0, 0, 0.55f)), 8);
             dl.AddText(c - sz / 2, ImGui.GetColorU32(Theme.Accent), t);
+        }
+
+        // Strict mode: say why there is no model
+        if (_model.Suppressed)
+        {
+            var lines = new List<string> { Loc.F("Strict mode: the model is hidden. {0} problems would likely stop the game from showing it:", _errors.Count) };
+            lines.AddRange(_errors.Take(8).Select(e => "• " + e));
+            if (_errors.Count > 8) lines.Add(Loc.F("...and {0} more (Character tab, Warnings)", _errors.Count - 8));
+            float wrap = MathF.Min(freeW - 80, 720);
+            var c = new Vector2(panelW + freeW / 2, io.DisplaySize.Y / 2);
+            float h = lines.Sum(l => ImGui.CalcTextSize(l, wrap).Y + 4);
+            var tl = new Vector2(c.X - wrap / 2, c.Y - h / 2);
+            dl.AddRectFilled(tl - new Vector2(18, 14), tl + new Vector2(wrap, h) + new Vector2(18, 14), ImGui.GetColorU32(new Vector4(0.25f, 0.04f, 0.04f, 0.85f)), 8);
+            float y = tl.Y;
+            for (int i = 0; i < lines.Count; i++)
+            {
+                dl.AddText(ImGui.GetFont(), ImGui.GetFontSize(), new Vector2(tl.X, y), ImGui.GetColorU32(i == 0 ? ErrorColor : new Vector4(1, 0.85f, 0.85f, 1)), lines[i], wrap);
+                y += ImGui.CalcTextSize(lines[i], wrap).Y + 4;
+            }
         }
 
         // Mouse hints, bottom of the view
@@ -541,10 +591,14 @@ public sealed class ViewerApp : IDisposable
         if (_model.Parts.Count > 0 && ImGui.CollapsingHeader(Loc.T("Parts") + "##parts"))
             DrawPartsTable();
 
-        if (_warnings.Count > 0 && ImGui.CollapsingHeader(Loc.F("Warnings ({0})", _warnings.Count) + "##warn"))
+        bool strict = _settings.StrictMode;
+        if (ImGui.Checkbox(Loc.T("Strict mode") + "##strict", ref strict)) { _settings.StrictMode = strict; _settings.Save(); }
+        Theme.HelpTip(Loc.T("Like the game: when a file is broken or missing (red in Warnings), show no model at all and list why,\ninstead of working around it. Use it to find which mod breaks a character."));
+        if (_warnings.Count > 0 && ImGui.CollapsingHeader(Loc.F("Warnings ({0})", _warnings.Count) + "##warn", _errors.Count > 0 ? ImGuiTreeNodeFlags.DefaultOpen : ImGuiTreeNodeFlags.None))
         {
             ImGui.PushTextWrapPos(0);
-            foreach (var w in _warnings.Take(50)) ImGui.TextColored(Theme.Warn, w);
+            if (_errors.Count > 0) ImGui.TextColored(ErrorColor, Loc.T("Red: problems that usually make the game show no character."));
+            foreach (var w in _warnings.OrderBy(w => _errors.Contains(w) ? 0 : 1).Take(50)) ImGui.TextColored(_errors.Contains(w) ? ErrorColor : Theme.Warn, w);
             ImGui.PopTextWrapPos();
         }
     }
@@ -633,6 +687,228 @@ public sealed class ViewerApp : IDisposable
     // ---------------------------------------------------------- Look tab
 
     private const float LabelW = 130;
+
+    private static readonly Vector4 ErrorColor = new(1f, 0.38f, 0.36f, 1f);
+
+    // ---------------------------------------------------------- Recolor tab
+
+    private sealed record Swatch(string Name, Vector3 Srgb, float? Metallic, float? Gloss);
+    private static readonly Swatch[] Swatches =
+    [
+        new("Black", new(0.035f, 0.035f, 0.04f), null, 0.35f),
+        new("Gold", new(0.9f, 0.68f, 0.26f), 1f, 0.7f),
+        new("Silver", new(0.93f, 0.93f, 0.95f), 1f, 0.75f),
+        new("White", new(0.92f, 0.92f, 0.92f), null, null),
+        new("Red", new(0.72f, 0.04f, 0.05f), null, null),
+        new("Blue", new(0.08f, 0.22f, 0.75f), null, null),
+        new("Purple", new(0.42f, 0.12f, 0.62f), null, null),
+        new("Pink", new(0.98f, 0.45f, 0.68f), null, null),
+    ];
+    private int _brush = -1;            // selected swatch: clicking a material paints it
+    private string? _selectedMat;       // material whose details are open
+
+    private static MaterialEdit FromSwatch(Swatch s) => new() { Srgb = s.Srgb, Mode = EditMode.Recolor, Metallic = s.Metallic, Gloss = s.Gloss };
+
+    private void DrawRecolorTab()
+    {
+        if (_source != Source.Costume || _model.Parts.Count == 0 || _model.Edits is not { } edits)
+        {
+            ImGui.TextDisabled(Loc.T("Load a costume first (Character tab)"));
+            return;
+        }
+        ImGui.PushTextWrapPos(0);
+        ImGui.TextColored(Theme.TextDim, Loc.T(EditorMode
+            ? "Paint the costume here, then export it in the Mod tab. Colors are remembered per costume."
+            : "Try new colors on any part of the costume. Preview only: nothing is written to the game or to your mods. The colors are remembered per costume, and the desktop pet uses them too."));
+        ImGui.PopTextWrapPos();
+        if (!EditorMode)
+        {
+            if (Theme.PrimaryButton(Loc.T("Open the mod editor (import / export a mod)") + "##openeditor", new Vector2(-1, 34))) LaunchEditor();
+            Theme.HelpTip(Loc.T("A separate window: import a mod without installing it, recolor it, and save it as a mod for Fluffy Mod Manager"));
+        }
+
+        // Swatches: pick one, then click parts (or "Paint all clothes")
+        ImGui.SeparatorText(Loc.T("Brush"));
+        var flow = new Theme.Flow(70);
+        for (int i = 0; i < Swatches.Length; i++)
+        {
+            flow.Next();
+            var sw = Swatches[i];
+            var col = new Vector4(sw.Srgb, 1);
+            if (ImGui.ColorButton($"##sw{i}", col, ImGuiColorEditFlags.NoTooltip, new Vector2(70, 30))) _brush = _brush == i ? -1 : i;
+            if (_brush == i)
+                ImGui.GetWindowDrawList().AddRect(ImGui.GetItemRectMin() - new Vector2(2, 2), ImGui.GetItemRectMax() + new Vector2(2, 2), ImGui.GetColorU32(Theme.Accent), 4, ImDrawFlags.None, 3);
+            Theme.HelpTip(Loc.T(sw.Name));
+        }
+        ImGui.TextDisabled(_brush >= 0 ? Loc.F("Brush: {0}. Click a material below to paint it", Loc.T(Swatches[_brush].Name)) : Loc.T("Pick a color, then click materials below to paint them"));
+
+        var mats = _model.Parts.SelectMany(p => p.Draws.Where(d => !d.mat.Hidden && !p.HiddenGroups.Contains(d.group)).Select(d => (part: p, mat: d.mat)))
+                               .DistinctBy(x => MaterialEditStore.MaterialKey(x.part.Label, x.mat.Name)).ToList();
+        static bool Cloth(CpuMaterial m) => !m.Skin && !m.Eye && !m.SoftAlpha && !SkinLike.IsMatch(m.Name);
+
+        if (ImGui.Button(Loc.T("Paint all clothes") + "##paintall", new Vector2(ImGui.GetContentRegionAvail().X * 0.5f - 4, 0)) && _brush >= 0)
+        {
+            foreach (var (part, mat) in mats.Where(x => Cloth(x.mat))) edits[MaterialEditStore.MaterialKey(part.Label, mat.Name)] = FromSwatch(Swatches[_brush]);
+            _edits.MarkChanged();
+        }
+        Theme.HelpTip(Loc.T("Paints every material except skin, eyes and hair with the brush"));
+        ImGui.SameLine();
+        if (ImGui.Button(Loc.T("Reset all") + "##resetall", new Vector2(-1, 0))) { edits.Clear(); _edits.MarkChanged(); }
+
+        DrawSkinEdit(edits);
+
+        // Materials by part. Hovering a row lights the material up in blue on the model.
+        string? hover = null;
+        foreach (var group in mats.GroupBy(x => x.part))
+        {
+            ImGui.SeparatorText(group.Key.Label);
+            foreach (var (part, mat) in group)
+            {
+                string key = MaterialEditStore.MaterialKey(part.Label, mat.Name);
+                edits.TryGetValue(key, out var e);
+                ImGui.PushID(key);
+                bool on = e?.Enabled ?? false;
+                if (ImGui.Checkbox("##on", ref on))
+                {
+                    if (e is null) edits[key] = e = _brush >= 0 ? FromSwatch(Swatches[_brush]) : new MaterialEdit();
+                    e.Enabled = on;
+                    _edits.MarkChanged();
+                }
+                if (ImGui.IsItemHovered()) hover = key;
+                ImGui.SameLine();
+                var c = e?.Srgb ?? new Vector3(0.5f);
+                if (ImGui.ColorEdit3("##col", ref c, ImGuiColorEditFlags.NoInputs | ImGuiColorEditFlags.NoLabel))
+                {
+                    edits[key] = e ??= new MaterialEdit();
+                    e.Srgb = c; e.Enabled = true;
+                    _edits.MarkChanged();
+                }
+                if (ImGui.IsItemHovered()) hover = key;
+                ImGui.SameLine();
+                string tag = mat.Skin ? Loc.T("(skin)") : mat.Eye ? Loc.T("(eye)") : mat.SoftAlpha ? Loc.T("(hair)") : "";
+                if (ImGui.Selectable($"{mat.Name} {tag}##sel", _selectedMat == key))
+                {
+                    if (_brush >= 0)
+                    {
+                        edits[key] = e = FromSwatch(Swatches[_brush]);
+                        _edits.MarkChanged();
+                    }
+                    _selectedMat = _selectedMat == key && _brush < 0 ? null : key;
+                }
+                if (ImGui.IsItemHovered()) hover = key;
+
+                if (_selectedMat == key && e is not null) DrawEditDetails(e);
+                ImGui.PopID();
+            }
+        }
+        _model.Highlight = hover;
+    }
+
+    /// <summary>Material names that are skin even where the shader doesn't say so (arms, legs, nails)</summary>
+    private static readonly System.Text.RegularExpressions.Regex SkinLike =
+        new("skin|body|head|face|teeth|tongue|mouth|eye|brow|lash|nail", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+
+    /// <summary>Skin shine and sweat: the skin materials' Roughness / Sweat_Rate, as oil-skin mods set them (hair not included)</summary>
+    private void DrawSkinEdit(Dictionary<string, MaterialEdit> edits)
+    {
+        var skinMats = _model.Parts.SelectMany(p => p.Draws.Select(d => d.mat)).Where(m => m.Skin).Distinct().ToList();
+        if (skinMats.Count == 0) return;
+        ImGui.SeparatorText(Loc.T("Skin shine"));
+        edits.TryGetValue(MaterialEditStore.SkinKey, out var se);
+        bool on = se?.Enabled ?? false;
+        if (ImGui.Checkbox(Loc.T("Change the skin's shine and sweat") + "##skinon", ref on))
+        {
+            if (se is null)
+            {
+                // Start from what the costume (or the imported mod) has now
+                var body = skinMats.FirstOrDefault(m => m.Name.Contains("Body", StringComparison.OrdinalIgnoreCase)) ?? skinMats[0];
+                edits[MaterialEditStore.SkinKey] = se = new MaterialEdit { Mode = EditMode.Tint, SkinRoughness = body.SkinRoughnessProp, Sweat = body.SkinSweat };
+            }
+            se.Enabled = on;
+            _edits.MarkChanged();
+        }
+        Theme.HelpTip(Loc.T("Skin of the body and face only, not hair. Exported like oil-skin mods do it (the material's Roughness and Sweat_Rate)."));
+        if (se is not { Enabled: true }) return;
+        ImGui.Indent(28);
+        // Shine 0 = matte as vanilla (Roughness 1), 1 = oil-skin mods' strongest look (Roughness 0.2), up to 1.2 (0.04).
+        // Sweat_Rate is 0..1 in mods; up to 2 here for extra wet
+        float shine = Math.Clamp((1 - se.SkinRoughness) / 0.8f, 0, 1.2f), sweat = se.Sweat;
+        ImGui.SetNextItemWidth(-1);
+        if (ImGui.SliderFloat("##shine", ref shine, 0, 1.2f, Loc.T("Shine") + " %.2f")) { se.SkinRoughness = 1 - 0.8f * shine; _edits.MarkChanged(); }
+        ImGui.SetNextItemWidth(-1);
+        if (ImGui.SliderFloat("##sweat", ref sweat, 0, 2, Loc.T("Sweat") + " %.2f")) { se.Sweat = sweat; _edits.MarkChanged(); }
+        if (shine > 1 || sweat > 1) ImGui.TextDisabled(Loc.T("Past 1: more than oil-skin mods use; check it in game"));
+        float bw = (ImGui.GetContentRegionAvail().X - 12) / 4;
+        if (ImGui.Button(Loc.T("Matte") + "##sk0", new Vector2(bw, 0))) { se.SkinRoughness = 1; se.Sweat = 0; _edits.MarkChanged(); }
+        ImGui.SameLine();
+        if (ImGui.Button(Loc.T("Shiny") + "##sk1", new Vector2(bw, 0))) { se.SkinRoughness = 0.75f; se.Sweat = 0; _edits.MarkChanged(); }
+        ImGui.SameLine();
+        if (ImGui.Button(Loc.T("Oily") + "##sk2", new Vector2(bw, 0))) { se.SkinRoughness = 0.5f; se.Sweat = 0; _edits.MarkChanged(); }
+        ImGui.SameLine();
+        if (ImGui.Button(Loc.T("Very oily") + "##sk3", new Vector2(-1, 0))) { se.SkinRoughness = 0.2f; se.Sweat = 0.5f; _edits.MarkChanged(); }
+        ImGui.Unindent(28);
+    }
+
+    private void DrawEditDetails(MaterialEdit e)
+    {
+        ImGui.Indent(28);
+        bool changed = false;
+        int mode = (int)e.Mode;
+        string[] modes = [Loc.T("Tint (multiply)"), Loc.T("Recolor (new color, keep shading)"), Loc.T("Hue shift (keep the patterns)")];
+        ImGui.SetNextItemWidth(-1);
+        if (ImGui.Combo("##mode", ref mode, modes, modes.Length)) { e.Mode = (EditMode)mode; changed = true; }
+        if (e.Mode == EditMode.Hue)
+        {
+            // A strip of the color wheel above the slider, so the direction is clear
+            var dl = ImGui.GetWindowDrawList();
+            var p0 = ImGui.GetCursorScreenPos();
+            float bw = ImGui.GetContentRegionAvail().X;
+            for (int k = 0; k < 6; k++)
+            {
+                static uint Hsv(float h) { ImGui.ColorConvertHSVtoRGB(((h % 1) + 1) % 1, 0.75f, 0.95f, out float r, out float g, out float b); return ImGui.GetColorU32(new Vector4(r, g, b, 1)); }
+                float x0 = p0.X + bw * k / 6f, x1 = p0.X + bw * (k + 1) / 6f;
+                uint c0 = Hsv(k / 6f - 0.5f), c1 = Hsv((k + 1) / 6f - 0.5f);
+                dl.AddRectFilledMultiColor(new Vector2(x0, p0.Y), new Vector2(x1, p0.Y + 6), c0, c1, c1, c0);
+            }
+            ImGui.Dummy(new Vector2(bw, 7));
+            float hue = e.Hue, sat = e.Saturation;
+            ImGui.SetNextItemWidth(-1);
+            if (ImGui.SliderFloat("##hue", ref hue, -180, 180, Loc.T("Hue") + " %.0f°")) { e.Hue = hue; changed = true; }
+            ImGui.SetNextItemWidth(-1);
+            if (ImGui.SliderFloat("##sat", ref sat, 0, 2, Loc.T("Saturation") + " %.2f")) { e.Saturation = sat; changed = true; }
+        }
+        float amount = e.Amount;
+        ImGui.SetNextItemWidth(-1);
+        if (ImGui.SliderFloat("##amt", ref amount, 0, 1, Loc.T("Strength") + " %.2f")) { e.Amount = amount; changed = true; }
+        if (e.Mode != EditMode.Tint)
+        {
+            float br = e.Brightness;
+            ImGui.SetNextItemWidth(-1);
+            if (ImGui.SliderFloat("##br", ref br, 0.2f, 2f, Loc.T("Brightness") + " %.2f")) { e.Brightness = br; changed = true; }
+        }
+        bool metal = e.Metallic is not null;
+        if (ImGui.Checkbox(Loc.T("Metal") + "##metal", ref metal)) { e.Metallic = metal ? 1f : null; changed = true; }
+        if (metal)
+        {
+            ImGui.SameLine();
+            float m = e.Metallic ?? 1;
+            ImGui.SetNextItemWidth(-1);
+            if (ImGui.SliderFloat("##metalv", ref m, 0, 1, "%.2f")) { e.Metallic = m; changed = true; }
+        }
+        bool gloss = e.Gloss is not null;
+        if (ImGui.Checkbox(Loc.T("Gloss") + "##gloss", ref gloss)) { e.Gloss = gloss ? 0.6f : null; changed = true; }
+        if (gloss)
+        {
+            ImGui.SameLine();
+            float g = e.Gloss ?? 0.6f;
+            ImGui.SetNextItemWidth(-1);
+            if (ImGui.SliderFloat("##glossv", ref g, 0, 1, "%.2f")) { e.Gloss = g; changed = true; }
+        }
+        if (metal) ImGui.TextDisabled(Loc.T("In game, metal mirrors the stage, so it looks brighter and shinier than here"));
+        if (changed) _edits.MarkChanged();
+        ImGui.Unindent(28);
+        ImGui.Spacing();
+    }
 
     private void DrawLook()
     {

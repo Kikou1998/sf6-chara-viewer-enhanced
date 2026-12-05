@@ -18,6 +18,9 @@ A standalone 3D viewer for Street Fighter 6 costumes and mods. It reads the game
   - Click elsewhere and it attacks; hold W/S to walk.
   - Side-scrolling mode: A/D walk across the screen, W jumps, S crouches. Clicks give crouching or jumping attacks to match.
   - Drag to move it, right-drag to turn it, wheel to resize it.
+- **Recolor tab:** try new colors on any material (black, gold, metal, gloss...), preview only. Colors are remembered per costume and the desktop pet uses them too.
+- **Mod color editor** (separate window, from the Recolor tab): import a mod .zip or folder without installing it (or use a vanilla costume), recolor it (new color, tint or hue shift), set the skin's shine and sweat (body and face, not hair), and export a mod for Fluffy Mod Manager.
+- **Strict mode:** like the game, show no model when a file is broken or missing, and list why. Useful to find which mod breaks a character.
 - **F5 reload:** after you install or edit a mod, only the changed files are re-read.
 - **UI language:** English and Traditional Chinese.
 
@@ -58,7 +61,8 @@ Then `publish/SF6Viewer.App.exe` is renamed to `SF6ModViewer.exe` and zipped wit
 ### What the program does on your system
 
 - It only **reads** the Street Fighter 6 folder (paks and loose mod files) and never writes to it.
-- It writes only its own settings files (`viewer_settings.json`, `pet_settings.json`) next to the executable (plus a PNG when run with the `--snapshot` testing option).
+- It writes only its own settings files (`viewer_settings.json`, `pet_settings.json`, `color_edits.json`) next to the executable (plus a PNG when run with the `--snapshot` testing option).
+- **Mod editor only:** an imported mod zip is unpacked into an `imported` folder next to the executable, and an exported recolor mod (a folder and a zip) is written to the folder you choose (`exports` next to the executable by default). An export only ever replaces a previous export of the same name, never other files or folders.
 - It makes no network connections.
 - **Desktop pet only:** to let the pet react to clicks and A/W/S/D anywhere on the desktop, it installs Windows low-level keyboard and mouse hooks (`WH_KEYBOARD_LL` / `WH_MOUSE_LL`, see [`GlobalInput.cs`](src/SF6Viewer.App/Pet/GlobalInput.cs)). It keeps only whether a key or button is currently held, in memory; nothing is logged, stored or sent. The hooks exist only while the pet window is open, and the pet menu can turn desktop input off. "Restart as administrator" in the pet menu relaunches the pet with Windows' consent prompt, for games that run as administrator.
 
@@ -115,6 +119,9 @@ This is an unofficial fan-made tool. It is not affiliated with, endorsed by or s
   - 點其他地方它會出招，按住 W／S 可以前進、後退。
   - 橫向移動模式：A／D 在螢幕上左右走，W 跳、S 蹲。蹲下或跳起時點擊，會出蹲下攻擊或跳躍攻擊。
   - 可以拖曳移動、右鍵拖曳旋轉、滾輪調大小。
+- **調色分頁：** 替任何材質試新顏色（黑、金、金屬感、光澤…），只是預覽，不會改動遊戲或模組。顏色依服裝記住，桌寵也會套用。
+- **模組調色編輯器**（另開視窗，從調色分頁開啟）：不用安裝就能匯入模組 .zip 或資料夾（原版服裝也可以），換色（新顏色、染色或色相調整）、調整肌膚油光和汗水（身體和臉，不含頭髮），再匯出成 Fluffy Mod Manager 用的模組。
+- **嚴格模式：** 像遊戲一樣，檔案壞掉或缺檔時不顯示模型，並列出原因，方便找出是哪個模組讓角色壞掉。
 - **F5 重新載入：** 裝好或改了模組，按一下就更新。
 - **介面語言：** 繁體中文和英文。
 
