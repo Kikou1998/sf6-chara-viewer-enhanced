@@ -665,7 +665,7 @@ public sealed partial class ViewerApp : IDisposable
             string t = Loc.T("Loading...");
             var sz = ImGui.CalcTextSize(t);
             var c = new Vector2(panelW + freeW / 2, io.DisplaySize.Y / 2);
-            dl.AddRectFilled(c - sz / 2 - new Vector2(18, 10), c + sz / 2 + new Vector2(18, 10), ImGui.GetColorU32(new Vector4(0, 0, 0, 0.55f)), 8);
+            dl.AddRectFilled(c - sz / 2 - new Vector2(Theme.Px(18), Theme.Px(10)), c + sz / 2 + new Vector2(Theme.Px(18), Theme.Px(10)), ImGui.GetColorU32(new Vector4(0, 0, 0, 0.55f)), 8);
             dl.AddText(c - sz / 2, ImGui.GetColorU32(Theme.Accent), t);
         }
 
@@ -679,7 +679,7 @@ public sealed partial class ViewerApp : IDisposable
             var c = new Vector2(panelW + freeW / 2, io.DisplaySize.Y / 2);
             float h = lines.Sum(l => ImGui.CalcTextSize(l, wrap).Y + 4);
             var tl = new Vector2(c.X - wrap / 2, c.Y - h / 2);
-            dl.AddRectFilled(tl - new Vector2(18, 14), tl + new Vector2(wrap, h) + new Vector2(18, 14), ImGui.GetColorU32(new Vector4(0.25f, 0.04f, 0.04f, 0.85f)), 8);
+            dl.AddRectFilled(tl - new Vector2(Theme.Px(18), Theme.Px(14)), tl + new Vector2(wrap, h) + new Vector2(Theme.Px(18), Theme.Px(14)), ImGui.GetColorU32(new Vector4(0.25f, 0.04f, 0.04f, 0.85f)), 8);
             float y = tl.Y;
             for (int i = 0; i < lines.Count; i++)
             {
@@ -751,16 +751,17 @@ public sealed partial class ViewerApp : IDisposable
             || Loc.Fighter(id).Contains(_search, StringComparison.OrdinalIgnoreCase)
             || Loc.FighterEnglish(id).Contains(_search, StringComparison.OrdinalIgnoreCase)
             || id.ToString().Contains(_search)).ToList();
-        float gridH = (fighters.Count + 2) / 3 * 40 + 8;
-        ImGui.BeginChild("fighters", new Vector2(-1, MathF.Max(gridH, 60)), ImGuiChildFlags.None, ImGuiWindowFlags.NoScrollbar);
-        ImGui.SetCursorPos(new Vector2(6, 6));
+        float rowH = Theme.Px(32) + ImGui.GetStyle().ItemSpacing.Y;   // a fighter chip plus the gap below it
+        float gridH = (fighters.Count + 2) / 3 * rowH + Theme.Px(8);
+        ImGui.BeginChild("fighters", new Vector2(-1, MathF.Max(gridH, Theme.Px(60))), ImGuiChildFlags.None, ImGuiWindowFlags.NoScrollbar);
+        ImGui.SetCursorPos(new Vector2(Theme.Px(6), Theme.Px(6)));
         ImGui.BeginGroup();
-        float cellW = (ImGui.GetContentRegionAvail().X - 6 - 2 * ImGui.GetStyle().ItemSpacing.X) / 3;
+        float cellW = (ImGui.GetContentRegionAvail().X - Theme.Px(6) - 2 * ImGui.GetStyle().ItemSpacing.X) / 3;
         var flow = new Theme.Flow(cellW);
         foreach (var id in fighters)
         {
             flow.Next();
-            if (Theme.Chip($"{Loc.Fighter(id)}##f{id}", id == ch, new Vector2(cellW, 32)) && id != ch)
+            if (Theme.Chip($"{Loc.Fighter(id)}##f{id}", id == ch, new Vector2(cellW, Theme.Px(32))) && id != ch)
                 LoadCostume(id, _catalog[id].Contains(1) ? 1 : _catalog[id][0], frame: true);
             Theme.HelpTip($"{Loc.FighterEnglish(id)}  ·  esf{id:000}  ·  {Loc.F("{0} costumes", _catalog[id].Count)}");
         }
@@ -1056,7 +1057,7 @@ public sealed partial class ViewerApp : IDisposable
         ImGui.PopTextWrapPos();
         if (!EditorMode)
         {
-            if (Theme.PrimaryButton(Loc.T("Open the mod editor (import / export a mod)") + "##openeditor", new Vector2(-1, 34))) LaunchEditor();
+            if (Theme.PrimaryButton(Loc.T("Open the mod editor (import / export a mod)") + "##openeditor", new Vector2(-1, Theme.Px(34)))) LaunchEditor();
             Theme.HelpTip(Loc.T("A separate window: import a mod without installing it, recolor it, and save it as a mod for Fluffy Mod Manager"));
         }
 

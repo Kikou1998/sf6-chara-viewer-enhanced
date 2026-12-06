@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.6.1 — 2026-12-07
+
+### Fixed
+
+- **Character tab at high UI scales:** the fighter grid kept fixed 32 px chips and 40 px rows, so at 150–200%
+  the labels were clipped and the rows overlapped (it looked like blurred text). The grid now scales with the
+  UI scale; the motion transport buttons and a few other fixed-size widgets follow too.
 ## 1.6.0 — 2026-12-07
 
 Base: same upstream v1.3.1 commit as 1.4.0 / 1.5.0.

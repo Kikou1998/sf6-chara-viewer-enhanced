@@ -177,13 +177,13 @@ public sealed class AnimationController
 
             if (Clip is { } clip)
             {
-                if (Theme.PrimaryButton((Playing ? Loc.T("Pause") : Loc.T("Play")) + "##pp", new Vector2(90, 0))) Playing = !Playing;
+                if (Theme.PrimaryButton((Playing ? Loc.T("Pause") : Loc.T("Play")) + "##pp", new Vector2(Theme.Px(90), 0))) Playing = !Playing;
                 ImGui.SameLine();
-                if (ImGui.Button("|<", new Vector2(40, 0))) Frame = 0;
+                if (ImGui.Button("|<", new Vector2(Theme.Px(40), 0))) Frame = 0;
                 ImGui.SameLine();
-                if (ImGui.Button("<", new Vector2(40, 0))) { Playing = false; Frame = MathF.Max(0, MathF.Floor(Frame) - 1); }
+                if (ImGui.Button("<", new Vector2(Theme.Px(40), 0))) { Playing = false; Frame = MathF.Max(0, MathF.Floor(Frame) - 1); }
                 ImGui.SameLine();
-                if (ImGui.Button(">", new Vector2(40, 0))) { Playing = false; Frame = MathF.Min(clip.FrameCount, MathF.Floor(Frame) + 1); }
+                if (ImGui.Button(">", new Vector2(Theme.Px(40), 0))) { Playing = false; Frame = MathF.Min(clip.FrameCount, MathF.Floor(Frame) + 1); }
                 ImGui.SameLine();
                 ImGui.Checkbox(Loc.T("Loop") + "##loop", ref Loop);
 
