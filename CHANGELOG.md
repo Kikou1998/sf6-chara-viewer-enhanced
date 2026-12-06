@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.7.4 — 2026-12-07
+
+### Fixed
+
+- **A topmost borderless fullscreen window could cover the desktop after Alt-Tab.** TopMost is now only set
+  while the viewer is the focused window; switching to another window (Alt-Tab / click) drops it immediately,
+  so the other window comes to the front as usual. Entering fullscreen again raises it again.
 ## 1.7.3 — 2026-12-07
 
 ### Fixed

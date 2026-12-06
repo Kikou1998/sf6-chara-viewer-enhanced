@@ -297,6 +297,13 @@ window.Load += () =>
     var savedPosition = new Vector2D<int>(0, 0);
     var savedSize = new Vector2D<int>(1600, 900);
     bool savedTopMost = false;
+    // Only stay above the desktop while the viewer itself is focused: Alt-Tab (or clicking another window)
+    // must bring that window to the front instead of leaving a topmost fullscreen window in the way.
+    window.FocusChanged += focused =>
+    {
+        if (!fullscreen) return;
+        try { window.TopMost = focused; } catch { }
+    };
     app.IsFullscreen = () => fullscreen;
     app.ToggleFullscreen = () =>
     {
