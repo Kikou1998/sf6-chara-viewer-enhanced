@@ -11,6 +11,8 @@ also licensed under GPL-3.0 (2026-12-07).
 Fork: https://github.com/Kikou1998/sf6-chara-viewer-enhanced
 
   - src/SF6Viewer.App/Rendering/AutoCamera.cs   (new file: follow + orbit camera)
+  - src/SF6Viewer.App/Rendering/Background.cs   (new file: solid / gradient / picture backdrop)
+  - src/SF6Viewer.App/Rendering/PostProcess.cs  (draws the backdrop)
   - src/SF6Viewer.App/Rendering/Skeleton.cs     (bone lookup by name)
   - src/SF6Viewer.App/ViewerApp.cs              (auto camera update + Motion tab UI)
   - src/SF6Viewer.App/Program.cs                (test commands, offscreen snapshot without input)

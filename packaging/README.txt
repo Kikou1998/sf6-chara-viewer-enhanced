@@ -21,6 +21,16 @@ Motion tab -> Camera:
 Hold the left mouse button and drag to look around by hand; the automatic turn
 pauses while the button is held. The wheel still zooms.
 
+Background (new in this fork)
+-----------------------------
+Look tab -> Background:
+  - "Solid color": one colour behind the character
+  - "Gradient": a vertical gradient (top / bottom colour)
+  - "Picture": any PNG/JPG/BMP behind the character, e.g. a screenshot of a
+    stage. Brightness and "Ground fade" adapt it; "Show grid" turns the floor
+    grid off. The picture stays on your PC and is only uploaded to the GPU.
+  The desktop pet stays transparent.
+
 Mouse: left drag = orbit, right drag = pan, wheel = zoom, F5 = reload.
 
 The rest of the program is the same as the original:

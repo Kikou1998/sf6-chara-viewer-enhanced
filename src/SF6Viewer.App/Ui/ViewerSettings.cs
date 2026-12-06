@@ -49,6 +49,18 @@ public sealed class ViewerSettings
     /// <summary>Degrees per second</summary>
     public float AutoCamSpeed { get; set; } = 18f;
 
+    // Background (Look tab): behind the character
+    /// <summary>0 = solid colour, 1 = gradient, 2 = picture</summary>
+    public int BackgroundMode { get; set; } = 1;
+    public string BackgroundSolid { get; set; } = "#1c1e24";
+    public string BackgroundTop { get; set; } = "#2b3242";
+    public string BackgroundBottom { get; set; } = "#090a0d";
+    public string BackgroundImage { get; set; } = "";
+    public float BackgroundBrightness { get; set; } = 0.7f;
+    /// <summary>Lower part of the screen that fades into the bottom colour (0 = off)</summary>
+    public float BackgroundHorizon { get; set; } = 0.25f;
+    public bool ShowGrid { get; set; } = true;
+
     private static string FilePath => Path.Combine(AppContext.BaseDirectory, "viewer_settings.json");
 
     public static ViewerSettings Load()

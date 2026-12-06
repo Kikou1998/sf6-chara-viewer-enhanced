@@ -19,6 +19,7 @@ A standalone 3D viewer for Street Fighter 6 costumes and mods. It reads the game
   - Skin with subsurface scattering, plus hair and eye shaders.
 - **Animations:** every motion list of the fighter, with the game's facial expressions (eyes, mouth, brows) played along.
 - **Auto camera (this build):** while a motion plays, the camera follows the character and turns around it, so the move can be watched from every side. Speed, back-and-forth and on/off are in the Motion tab; left-drag pauses the automatic turn while you hold the button. The auto camera follows the locomotion of a motion too (turn "In place" off to keep the character's walking / dashing movement).
+- **Background (this build):** Look tab → Background: a solid colour, a vertical gradient, or a picture (any PNG/JPG/BMP, e.g. a screenshot of a stage) behind the character, with brightness, ground fade and a floor-grid switch.
 - **Physics:** hair, cloth and jiggle physics from the game's chain data, with body collisions.
 - **Desktop pet mode:**
   - The fighter stands on your desktop: transparent, always on top.
@@ -31,9 +32,10 @@ A standalone 3D viewer for Street Fighter 6 costumes and mods. It reads the game
 - **F5 reload:** after you install or edit a mod, only the changed files are re-read.
 - **UI language:** English and Traditional Chinese.
 
-## Changes in this fork (v1.4.0)
+## Changes in this fork (v1.5.0)
 
 - **Auto camera:** while a motion plays, the camera follows the character and turns around it, so the move can be watched from every side. Speed, back-and-forth and on/off are in the Motion tab; left-drag pauses the automatic turn while you hold the button. With "In place" off the camera also follows the walking / dashing movement of a motion.
+- **Background:** Look tab → Background: a solid colour, a vertical gradient, or a picture behind the character (any PNG/JPG/BMP, e.g. a screenshot of a stage). Brightness, ground fade and the floor grid can be adjusted; the desktop pet stays transparent.
 - **Test helpers (no window):** `--camtest`, `--motlists`, `--clips`, and `SF6_AUTOCAM=<frames>` for `--snapshot`.
 - **`--snapshot`** no longer creates an input context (it only draws one offscreen frame), which also makes it usable on machines where GLFW cannot enumerate gamepads.
 - Everything else is unchanged from upstream v1.3.1 (see [CHANGELOG.md](CHANGELOG.md) for the exact base commit).
@@ -134,6 +136,7 @@ This is an unofficial fan-made tool. It is not affiliated with, endorsed by or s
   - 皮膚次表面散射，以及頭髮和眼睛的著色。
 - **動作：** 可播放角色所有的動作清單，並同步播放遊戲的臉部表情（眼睛、嘴巴、眉毛）。
 - **自動運鏡（本版新增）：** 播放動作時，鏡頭會跟著角色，並自動繞著角色轉，從各個角度欣賞動作。開關、環繞速度和「來回轉動」都在「動作」分頁；按住左鍵拖曳時會暫停自動環繞，改成手動旋轉。把「原地」關掉時，鏡頭也會跟著角色的走位／衝刺移動。
+- **背景（本版新增）：** 「畫面」分頁 →「背景」：純色、垂直漸變，或一張圖片（PNG／JPG／BMP，例如遊戲場景截圖）放在角色後面；可調亮度、地面漸隱，也可以關掉地面網格。桌寵模式仍然透明。
 - **物理：** 頭髮、衣服、晃動物理採用遊戲的物理資料，並會跟身體碰撞。
 - **桌寵模式：**
   - 角色站在桌面上，背景透明、永遠在最上層。

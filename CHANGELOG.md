@@ -1,5 +1,33 @@
 # Changelog
 
+## 1.5.0 — 2026-12-07
+
+Base: [maxhorng/sf6-mod-viewer](https://github.com/maxhorng/sf6-mod-viewer) v1.3.1
+(commit `c29b3c23911c37a193fe420277c54bb94275eca1`), same as 1.4.0.
+
+### Added
+
+- **Background** (Look tab → Background): solid colour, vertical gradient, or a picture behind the
+  character. A picture can be any PNG/JPG/BMP (a screenshot of a stage, for example); it is scaled to
+  cover the view without distortion, with brightness and a "ground fade" (blends the bottom of the
+  picture into the bottom colour so the character does not look like it floats).
+- **Show grid** switch, for picture backgrounds.
+- The desktop pet stays transparent; the background only affects the main viewer and the editor.
+
+### Changed
+
+- The backdrop is drawn by the composite pass, so a picture background needs "Post effects" on
+  (it is on by default). With post effects off, the viewer uses the average colour.
+
+### Files touched (in addition to 1.4.0)
+
+- `src/SF6Viewer.App/Rendering/Background.cs` (new)
+- `src/SF6Viewer.App/Rendering/PostProcess.cs`
+- `src/SF6Viewer.App/ViewerApp.cs`
+- `src/SF6Viewer.App/Ui/ViewerSettings.cs`
+- `src/SF6Viewer.App/Ui/Loc.cs`
+- `README.md`
+
 ## 1.4.0 — 2026-12-07
 
 Base: [maxhorng/sf6-mod-viewer](https://github.com/maxhorng/sf6-mod-viewer) v1.3.1

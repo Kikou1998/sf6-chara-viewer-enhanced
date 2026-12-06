@@ -22,6 +22,9 @@ public sealed partial class ViewerApp : IDisposable
     public OrbitCamera Camera { get; } = new();
     /// <summary>Lets the camera follow the character and turn around it while a motion plays</summary>
     public AutoCamera AutoCam { get; } = new();
+    /// <summary>Backdrop of the 3D view: solid colour, gradient or picture (Look tab)</summary>
+    private readonly Background _background = new();
+    private Task<string?>? _bgPick;
     private readonly GridRenderer _grid;
     private readonly ModelRenderer _model;
     private readonly ViewerSettings _settings = ViewerSettings.Load();
@@ -133,6 +136,14 @@ public sealed partial class ViewerApp : IDisposable
         AutoCam.Orbit = _settings.AutoCamOrbit;
         AutoCam.PingPong = _settings.AutoCamPingPong;
         AutoCam.OrbitSpeed = _settings.AutoCamSpeed;
+        _background.Mode = (BackgroundMode)Math.Clamp(_settings.BackgroundMode, 0, 2);
+        _background.Solid = Background.Color(_settings.BackgroundSolid, _background.Solid);
+        _background.Top = Background.Color(_settings.BackgroundTop, _background.Top);
+        _background.Bottom = Background.Color(_settings.BackgroundBottom, _background.Bottom);
+        _background.ImagePath = _settings.BackgroundImage;
+        _background.ImageBrightness = Math.Clamp(_settings.BackgroundBrightness, 0.05f, 2f);
+        _background.Horizon = Math.Clamp(_settings.BackgroundHorizon, 0f, 1f);
+        _background.ShowGrid = _settings.ShowGrid;
         _grid = new GridRenderer(gl);
         _model = new ModelRenderer(gl);
         _post = new PostProcess(gl);
@@ -326,6 +337,15 @@ public sealed partial class ViewerApp : IDisposable
         AutoCam.Update(dt, Camera, focus, dragging);
     }
 
+    /// <summary>Loads the background picture once; a broken path is not retried until it changes.</summary>
+    private void EnsureBackgroundImage()
+    {
+        if (!_background.NeedsLoad) return;
+        _status = _background.Load(_gl, _background.ImagePath)
+            ? Loc.F("Background: {0}", Path.GetFileName(_background.ImagePath))
+            : Loc.T("Background picture could not be read");
+    }
+
     /// <summary>For --snapshot: play the motion with the auto camera, so the render tests can check the framing.</summary>
     public void AutoCamForSnapshot(int frames)
     {
@@ -388,7 +408,10 @@ public sealed partial class ViewerApp : IDisposable
         float ly = _settings.LightYaw, lp = _settings.LightPitch;
         if (PetMode && _settings.PetLightRelYaw is float rel) ly = Camera.Yaw + rel;   // the light keeps the angle it had to the viewer's camera
         var lightDir = Vector3.Normalize(new Vector3(MathF.Cos(lp) * MathF.Sin(ly), MathF.Sin(lp), MathF.Cos(lp) * MathF.Cos(ly)));
-        var bg = new Vector3(0.11f, 0.12f, 0.14f);
+        var bgMode = PetMode ? BackgroundMode.Solid : _background.Mode;
+        if (bgMode == BackgroundMode.Picture) EnsureBackgroundImage();
+        bool bgImage = bgMode == BackgroundMode.Picture && _background.HasImage;
+        var bg = PetMode ? Vector3.Zero : _background.Average;
         bool post = (_settings.PostEffects || PetMode) && fbWidth > 0 && fbHeight > 0;
 
         Matrix4x4? lightVP = null;
@@ -406,15 +429,27 @@ public sealed partial class ViewerApp : IDisposable
             _gl.Clear(ClearBufferMask.ColorBufferBit | ClearBufferMask.DepthBufferBit);
         }
         _gl.Enable(EnableCap.DepthTest);
-        if (!PetMode) _grid.Draw(vp, linear: post);
+        if (!PetMode && _background.ShowGrid) _grid.Draw(vp, linear: post);
         // Pet: every covered sample is fully opaque, so the resolved alpha is the model's coverage
         if (PetMode) _gl.Enable(EnableCap.SampleAlphaToOne);
         _model.Draw(vp, Camera.Position, lightDir, _settings.AmbientIntensity, _settings.Wireframe, _settings.NormalMaps, (ViewMode)_settings.ViewMode,
             specular: _settings.Specular, roughScale: _settings.RoughnessScale, lightViewProj: lightVP, hdr: post, skinBump: _settings.SkinBump);
         _gl.Disable(EnableCap.SampleAlphaToOne);
+        float bgFitX = 1f, bgFitY = 1f;
+        if (bgImage && fbWidth > 0 && fbHeight > 0 && _background.ImageWidth > 0 && _background.ImageHeight > 0)
+        {
+            // cover: fill the view, crop the picture instead of stretching it
+            float imgAspect = _background.ImageWidth / (float)_background.ImageHeight;
+            float screenAspect = fbWidth / (float)fbHeight;
+            if (imgAspect > screenAspect) bgFitX = screenAspect / imgAspect;
+            else bgFitY = imgAspect / screenAspect;
+        }
         if (post)
             _post.End((uint)outFbo, proj, new PostSettings(_settings.AmbientOcclusion, _settings.AoStrength, 0.12f, _settings.Bloom,
-                _settings.Exposure, _settings.Tonemap, PetMode ? 0 : _settings.Vignette, bg, Transparent: PetMode));
+                _settings.Exposure, _settings.Tonemap, PetMode ? 0 : _settings.Vignette, bg, Transparent: PetMode,
+                BgMode: (int)bgMode, BgTop: _background.Top, BgBottom: _background.Bottom,
+                BgImageOn: bgImage, BgTexture: _background.Texture, BgBrightness: _background.ImageBrightness,
+                BgHorizon: _background.Horizon, BgFitX: bgFitX, BgFitY: bgFitY));
     }
 
     /// <summary>Orthographic key-light camera that covers the model (with room for animation).</summary>
@@ -852,6 +887,91 @@ public sealed partial class ViewerApp : IDisposable
 
     private static readonly Vector4 ErrorColor = new(1f, 0.38f, 0.36f, 1f);
 
+    /// <summary>Look tab → Background: what is drawn behind the character.</summary>
+    private void DrawBackground()
+    {
+        ImGui.SeparatorText(Loc.T("Background"));
+        string[] modes = [Loc.T("Solid color"), Loc.T("Gradient"), Loc.T("Picture")];
+        int mode = (int)_background.Mode;
+        Theme.Row(Loc.T("Style"), LabelW);
+        if (ImGui.Combo("##bgmode", ref mode, modes, modes.Length))
+        {
+            _background.Mode = (BackgroundMode)mode;
+            _settings.BackgroundMode = mode;
+            _settings.Save();
+        }
+
+        if (_background.Mode == BackgroundMode.Solid)
+        {
+            var c = _background.Solid;
+            Theme.Row(Loc.T("Color"), LabelW);
+            if (ImGui.ColorEdit3("##bgsolid", ref c, ImGuiColorEditFlags.NoInputs)) _background.Solid = c;
+            if (ImGui.IsItemDeactivatedAfterEdit()) { _settings.BackgroundSolid = Background.Hex(_background.Solid); _settings.Save(); }
+            Theme.HelpTip(Loc.T("One colour behind the character"));
+        }
+        else if (_background.Mode == BackgroundMode.Gradient)
+        {
+            var top = _background.Top;
+            Theme.Row(Loc.T("Top"), LabelW);
+            if (ImGui.ColorEdit3("##bgtop", ref top, ImGuiColorEditFlags.NoInputs)) _background.Top = top;
+            if (ImGui.IsItemDeactivatedAfterEdit()) { _settings.BackgroundTop = Background.Hex(_background.Top); _settings.Save(); }
+            var bottom = _background.Bottom;
+            Theme.Row(Loc.T("Bottom"), LabelW);
+            if (ImGui.ColorEdit3("##bgbottom", ref bottom, ImGuiColorEditFlags.NoInputs)) _background.Bottom = bottom;
+            if (ImGui.IsItemDeactivatedAfterEdit()) { _settings.BackgroundBottom = Background.Hex(_background.Bottom); _settings.Save(); }
+            Theme.HelpTip(Loc.T("A vertical gradient: dark near the floor, lighter above the character"));
+        }
+        else
+        {
+            if (_bgPick is { IsCompleted: true } pick)
+            {
+                _bgPick = null;
+                if (pick.IsCompletedSuccessfully && pick.Result is { } file)
+                {
+                    _background.ImagePath = file;
+                    _settings.BackgroundImage = file;
+                    _settings.Save();
+                }
+            }
+            ImGui.SetNextItemWidth(ImGui.GetContentRegionAvail().X - 96);
+            string path = _background.ImagePath;
+            if (ImGui.InputText("##bgpath", ref path, 1024)) _background.ImagePath = path;
+            if (ImGui.IsItemDeactivatedAfterEdit()) { _settings.BackgroundImage = path; _settings.Save(); }
+            ImGui.SameLine();
+            if (ImGui.Button(Loc.T("Choose...") + "##bgchoose", new Vector2(88, 0)))
+                _bgPick = Dialogs.PickFile(Loc.T("Choose a background picture"), "Pictures|*.png;*.jpg;*.jpeg;*.bmp|All files|*.*");
+
+            float brightness = _background.ImageBrightness;
+            Theme.Row(Loc.T("Brightness"), LabelW);
+            if (ImGui.SliderFloat("##bgbright", ref brightness, 0.1f, 1.5f, "%.2f")) _background.ImageBrightness = brightness;
+            if (ImGui.IsItemDeactivatedAfterEdit()) { _settings.BackgroundBrightness = _background.ImageBrightness; _settings.Save(); }
+            Theme.HelpTip(Loc.T("Darken the picture so the character stands out"));
+
+            float horizon = _background.Horizon;
+            Theme.Row(Loc.T("Ground fade"), LabelW);
+            if (ImGui.SliderFloat("##bghorizon", ref horizon, 0f, 0.8f, "%.2f")) _background.Horizon = horizon;
+            if (ImGui.IsItemDeactivatedAfterEdit()) { _settings.BackgroundHorizon = _background.Horizon; _settings.Save(); }
+            Theme.HelpTip(Loc.T("Fades the bottom of the picture into the bottom colour, so the character does not float"));
+
+            if (_background.HasImage)
+                ImGui.TextDisabled(Loc.F("Picture: {0} x {1}", _background.ImageWidth, _background.ImageHeight));
+            else if (_background.ImagePath.Length > 0 && !_background.NeedsLoad)
+                ImGui.TextColored(ErrorColor, Loc.T("The picture could not be read"));
+            else if (!_settings.PostEffects)
+                ImGui.TextDisabled(Loc.T("The picture is drawn by the post effects; turn them on to see it"));
+            Theme.HelpTip(Loc.T("A screenshot of a stage, a photo, anything. It stays on your PC and is only uploaded to the GPU"));
+        }
+
+        bool grid = _background.ShowGrid;
+        if (ImGui.Checkbox(Loc.T("Show grid") + "##showgrid", ref grid))
+        {
+            _background.ShowGrid = grid;
+            _settings.ShowGrid = grid;
+            _settings.Save();
+        }
+        Theme.HelpTip(Loc.T("The floor grid; turn it off for a picture background"));
+    }
+
     // ---------------------------------------------------------- Recolor tab
 
     private sealed record Swatch(string Name, Vector3 Srgb, float? Metallic, float? Gloss);
@@ -1153,6 +1273,8 @@ public sealed partial class ViewerApp : IDisposable
         if (ImGui.Combo("##tm", ref t, tm, tm.Length)) _settings.Tonemap = t;
         ImGui.EndDisabled();
 
+        DrawBackground();
+
         ImGui.Spacing();
         if (ImGui.Button(Loc.T("Frame model") + "##frame", new Vector2(-1, 0)) && _model.Parts.Count > 0)
             FrameModel(_boundsMin, _boundsMax);
@@ -1282,6 +1404,7 @@ public sealed partial class ViewerApp : IDisposable
     public void Dispose()
     {
         _settings.Save();
+        _background.Dispose(_gl);
         if (_texHandle != 0) _gl.DeleteTexture(_texHandle);
         _model.Dispose();
         _post.Dispose();

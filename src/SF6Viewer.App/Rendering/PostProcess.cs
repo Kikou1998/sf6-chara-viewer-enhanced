@@ -3,7 +3,9 @@ using Silk.NET.OpenGL;
 
 namespace SF6Viewer.App.Rendering;
 
-public sealed record PostSettings(bool Ao, float AoStrength, float AoRadius, float Bloom, float Exposure, int Tonemap, float Vignette, Vector3 Background, bool Transparent = false);
+public sealed record PostSettings(bool Ao, float AoStrength, float AoRadius, float Bloom, float Exposure, int Tonemap, float Vignette, Vector3 Background, bool Transparent = false,
+    int BgMode = 0, Vector3 BgTop = default, Vector3 BgBottom = default, bool BgImageOn = false, uint BgTexture = 0,
+    float BgBrightness = 1f, float BgHorizon = 0f, float BgFitX = 1f, float BgFitY = 1f);
 
 /// <summary>
 /// HDR scene buffer (4x MSAA) and the effects applied when it is shown: screen-space ambient occlusion, bloom,
@@ -130,14 +132,30 @@ public sealed unsafe class PostProcess : IDisposable
         _compProg = GlUtil.CompileProgram(gl, FullscreenVs, """
             #version 330 core
             in vec2 vUv; out vec4 o;
-            uniform sampler2D uHdr, uDepth, uAo, uBloom;
-            uniform bool uAoOn;
+            uniform sampler2D uHdr, uDepth, uAo, uBloom, uBgImage;
+            uniform bool uAoOn, uBgImageOn;
             uniform float uAoStrength, uBloomStrength, uExposure, uVignette;
             uniform int uTonemap;
             uniform vec3 uBackground;
+            uniform int uBgMode;               // 0 solid, 1 gradient, 2 picture
+            uniform vec3 uBgTop, uBgBottom;
+            uniform float uBgBrightness, uBgHorizon;
+            uniform vec2 uBgFit;               // cover-fit of the picture, in UV units
             uniform bool uTransparent;   // desktop pet: alpha = model coverage, output premultiplied
             vec3 aces(vec3 x) {   // Narkowicz ACES fit
                 return clamp(x * (2.51 * x + 0.03) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
+            }
+            vec3 Backdrop() {
+                if (uBgMode == 1)
+                    return mix(uBgBottom, uBgTop, smoothstep(0.0, 1.0, vUv.y));
+                if (uBgMode == 2 && uBgImageOn) {
+                    vec2 uv = (vUv - 0.5) * uBgFit + 0.5;
+                    vec3 c = texture(uBgImage, uv).rgb * uBgBrightness;
+                    if (uBgHorizon > 0.001)
+                        c = mix(c, uBgBottom, 1.0 - smoothstep(0.0, uBgHorizon, vUv.y));
+                    return c;
+                }
+                return uBackground;
             }
             void main() {
                 float d = texture(uDepth, vUv).r;
@@ -153,7 +171,7 @@ public sealed unsafe class PostProcess : IDisposable
                 vec3 bloom = texture(uBloom, vUv).rgb * uBloomStrength;
                 vec3 outc;
                 if (d >= 1.0) {
-                    outc = uBackground + bloom;           // keep the plain backdrop as it is
+                    outc = Backdrop() + bloom;            // the backdrop is shown as it is (no tone mapping)
                 } else {
                     if (uAoOn) c *= mix(1.0, texture(uAo, vUv).r, uAoStrength);
                     c = (c + bloom) * uExposure;
@@ -171,6 +189,7 @@ public sealed unsafe class PostProcess : IDisposable
         gl.Uniform1(gl.GetUniformLocation(_compProg, "uDepth"), 1);
         gl.Uniform1(gl.GetUniformLocation(_compProg, "uAo"), 2);
         gl.Uniform1(gl.GetUniformLocation(_compProg, "uBloom"), 3);
+        gl.Uniform1(gl.GetUniformLocation(_compProg, "uBgImage"), 4);
     }
 
     private void Resize(int w, int h)
@@ -313,11 +332,19 @@ public sealed unsafe class PostProcess : IDisposable
         gl.Uniform1(gl.GetUniformLocation(_compProg, "uVignette"), s.Vignette);
         gl.Uniform1(gl.GetUniformLocation(_compProg, "uTonemap"), s.Tonemap);
         gl.Uniform3(gl.GetUniformLocation(_compProg, "uBackground"), s.Background.X, s.Background.Y, s.Background.Z);
+        gl.Uniform1(gl.GetUniformLocation(_compProg, "uBgMode"), s.BgMode);
+        gl.Uniform3(gl.GetUniformLocation(_compProg, "uBgTop"), s.BgTop.X, s.BgTop.Y, s.BgTop.Z);
+        gl.Uniform3(gl.GetUniformLocation(_compProg, "uBgBottom"), s.BgBottom.X, s.BgBottom.Y, s.BgBottom.Z);
+        gl.Uniform1(gl.GetUniformLocation(_compProg, "uBgImageOn"), s.BgImageOn ? 1 : 0);
+        gl.Uniform1(gl.GetUniformLocation(_compProg, "uBgBrightness"), s.BgBrightness);
+        gl.Uniform1(gl.GetUniformLocation(_compProg, "uBgHorizon"), s.BgHorizon);
+        gl.Uniform2(gl.GetUniformLocation(_compProg, "uBgFit"), s.BgFitX, s.BgFitY);
         gl.Uniform1(gl.GetUniformLocation(_compProg, "uTransparent"), s.Transparent ? 1 : 0);
         BindTex(0, _hdrTex);
         BindTex(1, _depthTex);
         BindTex(2, _aoBlurTex);
         BindTex(3, _bloomTex[0]);
+        if (s.BgImageOn) BindTex(4, s.BgTexture);
         if (s.Bloom <= 0)
         {
             // No bloom this frame: make sure the bloom texture is black
