@@ -544,6 +544,8 @@ public sealed partial class Skeleton
     private int[] _colSet = [];             // index into _colliders sets (-1: no collision)
     private readonly List<List<Collider>> _colliders = [];
     private Vector3[] _tail = [], _prevTail = [], _jig = [], _prevJig = [], _prevTarget = [];
+    private int _havokNearHeadSet = -1;     // the same without the arm and leg capsules, for particles on the head
+    private bool[] _havokNearHead = [];      // Havok particle that sits on the head (scalp, bun, top of a ponytail)
     private int _havokColSet = -1;          // body colliders used by Havok particles (the largest chain collision set)
     private const float HavokMaxAngle = 60f * MathF.PI / 180f;
     private bool _simValid;
@@ -692,7 +694,7 @@ public sealed partial class Skeleton
 
         // Hair particles collide with the torso as this mesh actually is (mods change body shapes; the game's capsules fit the
         // stock body): capsules along hip → spine → chest → neck, radius from the skinned vertices around each segment
-        _havokColSet = -1;
+        _havokColSet = -1; _havokNearHeadSet = -1; _havokNearHead = [];
         if (_havok.Any(h => h))
         {
             var body = new List<Collider>();
@@ -731,13 +733,31 @@ public sealed partial class Skeleton
             // Swinging hair also meets the arms and legs (Mai's ponytail swept through them), measured on this mesh like the
             // torso, and the body shapes the game's own physics files define for this costume
             var simBones = _havokGroups.SelectMany(g => g.members).Concat(Enumerable.Range(0, n).Where(i => i < _cloth.Length && _cloth[i])).ToHashSet();
-            body.AddRange(LimbCapsules(bindWorld, simBones, [("L_UpperArm", "L_ForeArm"), ("L_ForeArm", "L_Hand"), ("R_UpperArm", "R_ForeArm"), ("R_ForeArm", "R_Hand"),
-                ("L_Thigh", "L_Knee"), ("L_Knee", "L_Foot"), ("R_Thigh", "R_Knee"), ("R_Knee", "R_Foot")]));
             if (Tune.HavokGameColliders)
                 foreach (var set in _colliders.ToList())
                     foreach (var c in set)
                         if (!body.Any(x => x.Joint == c.Joint && x.Pair == c.Pair && x.Pos == c.Pos && x.PairPos == c.PairPos)) body.Add(c);
-            if (body.Count > 0) { _colliders.Add(body); _havokColSet = _colliders.Count - 1; }
+            // Particles on the head don't meet the arms: raised arms beside the head pushed them into the skull (Chun-Li 003's
+            // hair sank into her head in a jump with the arms up). The head isn't a collider, so nothing pushed them back out.
+            var nearHeadSet = new List<Collider>(body);
+            _havokNearHead = new bool[n];
+            int head = new[] { "C_Head", "Head" }.Select(nm => _byName.TryGetValue(nm, out int b) ? b : -1).FirstOrDefault(b => b >= 0, -1);
+            if (head < 0) head = Enumerable.Range(0, n).FirstOrDefault(i => _names[i].EndsWith("Head", StringComparison.OrdinalIgnoreCase) && !simBones.Contains(i), -1);
+            if (head >= 0 && _boneSamples.TryGetValue(head, out var headVerts) && headVerts.Count >= 20)
+            {
+                var hc = bindWorld[head].Translation;
+                var hd = headVerts.Select(v => Vector3.Distance(v, hc)).OrderBy(x => x).ToList();
+                float headR = hd[(int)(hd.Count * 0.9f)] * 1.25f;   // the skull plus the hair lying on it
+                for (int i = 0; i < n; i++)
+                    if (_havok[i] && Vector3.Distance(bindWorld[i].Translation, hc) < headR) _havokNearHead[i] = true;
+            }
+            if (Tune.HavokLimbs) body.AddRange(LimbCapsules(bindWorld, simBones, [("L_UpperArm", "L_ForeArm"), ("L_ForeArm", "L_Hand"), ("R_UpperArm", "R_ForeArm"), ("R_ForeArm", "R_Hand"),
+                ("L_Thigh", "L_Knee"), ("L_Knee", "L_Foot"), ("R_Thigh", "R_Knee"), ("R_Knee", "R_Foot")]));
+            if (body.Count > 0)
+            {
+                _colliders.Add(body); _havokColSet = _colliders.Count - 1;
+                _colliders.Add(nearHeadSet); _havokNearHeadSet = _colliders.Count - 1;
+            }
         }
         // Clothes collide with the legs (and the torso capsules above): legs as they are in this mesh
         _clothColSet = -1;
@@ -843,11 +863,12 @@ public sealed partial class Skeleton
                 else
                 {
                     var hn = _tail[i] + (_tail[i] - _prevTail[i]) * Tune.HavokKeep + (goal - _tail[i]) * Tune.HavokPull + new Vector3(0, -9.8f, 0) * gravityScale * dt2;
-                    if (_havokColSet >= 0) hn = Collide(hn, 0.03f, _colliders[_havokColSet]);
+                    int hset = _havokNearHead.Length > i && _havokNearHead[i] && _havokNearHeadSet >= 0 ? _havokNearHeadSet : _havokColSet;
+                    if (hset >= 0) hn = Collide(hn, 0.03f, _colliders[hset]);
                     var d = hn - up;
                     float hdl = d.Length();
                     if (hdl > 1e-6f) hn = up + d * (_restLen[i] / hdl);
-                    if (_havokColSet >= 0) hn = Collide(hn, 0.03f, _colliders[_havokColSet]);
+                    if (hset >= 0) hn = Collide(hn, 0.03f, _colliders[hset]);
                     // Stay within a cone around the rigid direction, so a strand can't fall through the body
                     var rigidDir = goal - animated[p].Translation;
                     var hq = FromTo(rigidDir, hn - up);

@@ -17,7 +17,7 @@ public sealed partial class Skeleton
         public float FrameTime = 0, SecondDampW = 0, RestBlend = 0, ColScale = 1;
         public float HavokKeep = 0.85f, HavokPull = 0.006f, HavokMax = 60f, ClothKeep = 0.88f;
         public float ColRadiusCap = 0.02f;   // below 0: the node's own radius
-        public bool LimitToAnimated, CollideAfter, HavokGameColliders = true;
+        public bool LimitToAnimated, CollideAfter, HavokGameColliders = true, HavokLimbs = true;
 
         public PhysTune With(string spec)
         {

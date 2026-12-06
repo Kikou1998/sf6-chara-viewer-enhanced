@@ -416,6 +416,38 @@ public static class RecolorExporter
     /// <summary>A texture one of our exports wrote (the color or opacity edits are already in it)</summary>
     public static bool Baked(string texturePath) => texturePath.Contains("/mvrecolor/", StringComparison.OrdinalIgnoreCase);
 
+    private static readonly string[] PhysicsExt = [".havokcloth.1.x64", ".jcns.22", ".gpbf.2"];
+    private static readonly string[] DrvSuffixes = ["", "_aim", "_bs1", "_bs2", "_bs3", "_point", "_rpy", "_rpy2", "_skin", "_wtm"];
+
+    /// <summary>
+    /// The costume's cloth simulation (havokcloth), joint drivers (jcns) and facial blend (gpbf) files in its own folder.
+    /// The game's paks can't be listed, so names are generated the way SF6 names them (esfCCC_SSS[_PP][_drv[_kind]],
+    /// esfCCC_SSS_PP[_WTM].havokcloth, PP/esfCCC_SSS_PP_FacialBlend_UV.gpbf) and probed; installed mods are listed as well.
+    /// </summary>
+    public static List<string> PhysicsFiles(GameFileSystem vfs, int ch, int co)
+    {
+        var found = new List<string>();
+        void Try(string p) { if (!found.Contains(p, StringComparer.OrdinalIgnoreCase) && vfs.Exists(p)) found.Add(p); }
+        string dir = SlotDir(ch, co), name = $"esf{ch:000}_{co:000}";
+        var stems = new List<string> { name };
+        for (int p = 0; p <= 40; p++) stems.Add($"{name}_{p:00}");
+        foreach (var stem in stems)
+        {
+            Try($"{dir}{stem}.havokcloth.1.x64");
+            Try($"{dir}{stem}_wtm.havokcloth.1.x64");
+            foreach (var s in DrvSuffixes) Try($"{dir}{stem}_drv{s}.jcns.22");
+        }
+        for (int p = 0; p <= CostumeScanner.MaxPart; p++)
+        {
+            Try($"{dir}{p:00}/{name}_{p:00}_facialblend_uv.gpbf.2");
+            Try($"{dir}{p:00}/{name}_{p:00}.havokcloth.1.x64");
+        }
+        foreach (var d in new[] { dir }.Concat(Enumerable.Range(0, CostumeScanner.MaxPart + 1).Select(p => $"{dir}{p:00}")))
+            foreach (var ext in PhysicsExt)
+                foreach (var f in vfs.ListModFiles(d, ext)) Try(f);
+        return found;
+    }
+
     private static string SlotDir(int ch, int co) => $"natives/stm/product/model/esf/esf{ch:000}/{co:000}/";
     private static string StreamingSlotDir(int ch, int co) => $"natives/stm/streaming/product/model/esf/esf{ch:000}/{co:000}/";
 
@@ -510,13 +542,140 @@ public static class RecolorExporter
                 if (n > 0) { File.WriteAllBytes(f, data); fixedMdf++; }
             }
 
-        var missing = Enumerable.Range(0, CostumeScanner.MaxPart + 1)
-            .Where(p => p != 10 && vfs.Exists(CostumeScanner.MeshPath(ch, target, p)) && !parts.Any(x => x.Label.StartsWith($"{p:00}")))
-            .ToList();
-        foreach (int p in missing)
-            log(string.Format(Loc("Note: slot {0:000} has a part {1:00} this costume doesn't; it stays in game"), target, p));
-        log(string.Format(Loc("Slot {0:000}: {1} files moved, materials updated: {2}. Slot {3:000} is unchanged."), target, moved.Count, fixedMdf, source));
-        log(Loc("Note: hair and cloth physics the game keeps outside the costume folder stay the target slot's; if hair looks stiff in game, that's why."));
+        // 5. The costume's scene (CharParam/esf/esfCCC/esfCCCvNN.scn): it names the meshes the game loads (own head and
+        //    hair or the shared 000 ones) and the costume's physics: cloth simulation, joint drivers, chains, shape data.
+        //    The target slot gets the source's scene with its paths moved to the target slot, and every file it names
+        //    under the source slot, with their own paths moved as well (a jcs.user names its jcns files, and so on).
+        int sceneFiles = MoveScene(vfs, ch, source, target, parts, Local, log);
+        if (sceneFiles < 0)
+        {
+            var missing = Enumerable.Range(0, CostumeScanner.MaxPart + 1)
+                .Where(p => p != 10 && vfs.Exists(CostumeScanner.MeshPath(ch, target, p)) && !parts.Any(x => x.Label.StartsWith($"{p:00}")))
+                .ToList();
+            foreach (int p in missing)
+                log(string.Format(Loc("Note: slot {0:000} has a part {1:00} this costume doesn't; it stays in game"), target, p));
+            log(Loc("Note: hair and cloth physics the game keeps outside the costume folder stay the target slot's; if hair looks stiff in game, that's why."));
+        }
+        log(string.Format(Loc("Slot {0:000}: {1} files moved, materials updated: {2}. Slot {3:000} is unchanged."), target, moved.Count + Math.Max(0, sceneFiles), fixedMdf, source));
+    }
+
+    private static string ScenePath(int ch, int n) => $"natives/stm/product/charparam/esf/esf{ch:000}/esf{ch:000}v{n:00}.scn.20";
+
+    /// <summary>The scene of costume <paramref name="co"/>: usually v(co-1), else the one whose body mesh is the costume's.</summary>
+    private static string? FindScene(GameFileSystem vfs, int ch, int co)
+    {
+        string body = $"esf/esf{ch:000}/{co:000}/01/";
+        foreach (int n in new[] { co - 1 }.Concat(Enumerable.Range(0, CostumeScanner.MaxCostume + 1)).Where(n => n >= 0).Distinct())
+        {
+            var path = ScenePath(ch, n);
+            if (vfs.ReadFile(path) is { } d && Utf16Strings(d).Any(s => s.Contains(body, StringComparison.OrdinalIgnoreCase))) return path;
+        }
+        return null;
+    }
+
+    /// <summary>Resource extension → the file version SF6 stores it under</summary>
+    private static readonly Dictionary<string, string> ResourceVersions = new(StringComparer.OrdinalIgnoreCase)
+    {
+        [".user"] = "2", [".jcns"] = "22", [".havokcloth"] = "1.x64", [".chain"] = "52", [".gpbf"] = "2", [".rcol"] = "25", [".clsp"] = "3",
+    };
+
+    /// <returns>Files written, or -1 when the costume has no scene to move</returns>
+    private static int MoveScene(GameFileSystem vfs, int ch, int source, int target, List<CostumePart> parts, Func<string, string> local, Action<string> log)
+    {
+        var srcScene = FindScene(vfs, ch, source);
+        var dstScene = FindScene(vfs, ch, target);
+        if (srcScene is null || dstScene is null || vfs.ReadFile(srcScene) is not { } scene)
+        {
+            log(Loc("Note: no costume scene found; the target slot keeps its own physics files."));
+            return -1;
+        }
+        string srcDir = $"esf{ch:000}/{source:000}/", dstDir = $"esf{ch:000}/{target:000}/";
+        string srcName = $"esf{ch:000}_{source:000}_", dstName = $"esf{ch:000}_{target:000}_";
+        void Retarget(byte[] d)
+        {
+            ReplaceUtf16(d, srcDir, dstDir);
+            ReplaceUtf16(d, srcName, dstName);
+        }
+
+        // Parts borrowed from another costume (000's head or hair) were written at the target slot's own paths: the scene
+        // loads them from there, so a material the export patched for this costume only is the one used
+        foreach (var part in parts)
+        {
+            var m = System.Text.RegularExpressions.Regex.Match(part.MeshPath.Replace('\\', '/'), @"esf(\d{3})/(\d{3})/(\d{2})/esf\d{3}_\d{3}_\d{2}\.mesh", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+            if (!m.Success || int.Parse(m.Groups[2].Value) == source) continue;
+            string sp = $"esf{ch:000}/{m.Groups[2].Value}/{m.Groups[3].Value}/esf{ch:000}_{m.Groups[2].Value}_{m.Groups[3].Value}";
+            string tp = $"esf{ch:000}/{target:000}/{m.Groups[3].Value}/esf{ch:000}_{target:000}_{m.Groups[3].Value}";
+            ReplaceUtf16(scene, sp, tp);
+        }
+
+        // Every file the scene names under the source slot, and what those name in turn
+        var queue = new Queue<string>(Utf16Strings(scene));
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        int written = 0;
+        Retarget(scene);
+        while (queue.Count > 0)
+        {
+            var res = queue.Dequeue().TrimStart('@');
+            if (!res.Contains("/" + srcDir, StringComparison.OrdinalIgnoreCase) || !seen.Add(res)) continue;
+            var ext = Path.GetExtension(res);
+            if (!ResourceVersions.TryGetValue(ext, out var ver)) continue;   // meshes, materials and textures: steps 2 and 4
+            string from = $"natives/stm/{res}.{ver}".ToLowerInvariant();
+            string to = $"natives/stm/{res.Replace(srcDir, dstDir, StringComparison.OrdinalIgnoreCase).Replace(srcName, dstName, StringComparison.OrdinalIgnoreCase)}.{ver}".ToLowerInvariant();
+            byte[]? bytes = File.Exists(local(to)) ? File.ReadAllBytes(local(to)) : vfs.ReadFile(from);
+            if (bytes is null) { log(string.Format(Loc("Note: the costume's {0} wasn't found"), Path.GetFileName(from))); continue; }
+            foreach (var s in Utf16Strings(bytes)) queue.Enqueue(s);
+            Retarget(bytes);
+            Directory.CreateDirectory(Path.GetDirectoryName(local(to))!);
+            File.WriteAllBytes(local(to), bytes);
+            written++;
+        }
+        var sceneOut = local(dstScene);
+        Directory.CreateDirectory(Path.GetDirectoryName(sceneOut)!);
+        File.WriteAllBytes(sceneOut, scene);
+        written++;
+        if (vfs.Locate(dstScene) is { } dl && vfs.IsModFile(dl))
+            log(string.Format(Loc("Note: another installed mod also changes {0}; turn it off in Fluffy or the two will conflict."), Path.GetFileName(dstScene)));
+        log(string.Format(Loc("Costume scene and physics: {0} files (head, hair, cloth and joint physics of {1:000})."), written, source));
+        return written;
+    }
+
+    /// <summary>UTF-16 ASCII strings in a binary file (paths in RSZ data)</summary>
+    private static List<string> Utf16Strings(byte[] d)
+    {
+        var list = new List<string>();
+        var sb = new System.Text.StringBuilder();
+        for (int i = 0; i + 1 < d.Length;)
+        {
+            int j = i;
+            sb.Clear();
+            while (j + 1 < d.Length && d[j] >= 0x20 && d[j] < 0x7F && d[j + 1] == 0) { sb.Append((char)d[j]); j += 2; }
+            if (sb.Length >= 5) { list.Add(sb.ToString()); i = j; }
+            else i++;
+        }
+        return list;
+    }
+
+    /// <summary>Replaces an ASCII text stored as UTF-16 (case-insensitive, same length) everywhere in <paramref name="d"/></summary>
+    private static int ReplaceUtf16(byte[] d, string from, string to)
+    {
+        if (from.Length != to.Length) throw new ArgumentException("same length only");
+        int n = 0, len = from.Length * 2;
+        for (int i = 0; i + len <= d.Length; i++)
+        {
+            bool hit = true;
+            for (int k = 0; k < from.Length && hit; k++)
+                hit = d[i + 2 * k + 1] == 0 && char.ToLowerInvariant((char)d[i + 2 * k]) == char.ToLowerInvariant(from[k]);
+            if (!hit) continue;
+            for (int k = 0; k < to.Length; k++)
+            {
+                char c = to[k];
+                // keep the original's case
+                d[i + 2 * k] = (byte)(char.IsUpper((char)d[i + 2 * k]) ? char.ToUpperInvariant(c) : char.ToLowerInvariant(c));
+            }
+            n++;
+            i += len - 1;
+        }
+        return n;
     }
 
     /// <summary>

@@ -142,6 +142,22 @@ if (cli.Length >= 5 && cli[0] == "--export")
     return;
 }
 
+// --physfiles <character> <costume>...: the costumes' cloth / joint driver files (tests)
+if (cli.Length >= 3 && cli[0] == "--physfiles")
+{
+    var root = SF6Viewer.App.Ui.ViewerSettings.Load().GameRoot;
+    using var vfs = SF6Viewer.Formats.Vfs.GameFileSystem.Open(root, SF6Viewer.Formats.Pak.PakKeys.TryLoad(Path.Combine(AppContext.BaseDirectory, "pak_keys.json")));
+    if (Environment.GetEnvironmentVariable("SF6_OVERLAY") is { } ovl) vfs.SetOverlay(ovl.Split(';'));
+    int ch = int.Parse(cli[1]);
+    foreach (var c in cli.Skip(2))
+    {
+        Console.WriteLine($"== {ch:000}/{int.Parse(c):000}");
+        foreach (var f in SF6Viewer.App.Editing.RecolorExporter.PhysicsFiles(vfs, ch, int.Parse(c)))
+            Console.WriteLine($"  {f}  {(vfs.Locate(f) is { } l && vfs.IsModFile(l) ? "(mod)" : "")}");
+    }
+    return;
+}
+
 // --pet [character costume color]: desktop pet window (see PetHost)
 if (cli.Length > 0 && cli[0] == "--pet") { SF6Viewer.App.DesktopPet.PetHost.Run(cli); return; }
 
