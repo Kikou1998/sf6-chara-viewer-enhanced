@@ -22,6 +22,9 @@ public sealed partial class ViewerApp : IDisposable
     public OrbitCamera Camera { get; } = new();
     /// <summary>Lets the camera follow the character and turn around it while a motion plays</summary>
     public AutoCamera AutoCam { get; } = new();
+    /// <summary>Set by Program.cs: switch the window between fullscreen and a normal window.</summary>
+    public Action? ToggleFullscreen { get; set; }
+    public Func<bool>? IsFullscreen { get; set; }
     /// <summary>Backdrop of the 3D view: solid colour, gradient or picture (Look tab)</summary>
     private readonly Background _background = new();
     private Task<string?>? _bgPick;
@@ -726,6 +729,11 @@ public sealed partial class ViewerApp : IDisposable
             _settings.Save();
         }
         Theme.HelpTip(Loc.T("Hide the side panel to watch the animation without the UI"));
+        ImGui.SameLine();
+        bool fullscreen = IsFullscreen?.Invoke() ?? false;
+        if (Theme.Chip((fullscreen ? Loc.T("Windowed") : Loc.T("Fullscreen")) + "##vbfull", fullscreen, new Vector2(0, Theme.Px(30))))
+            ToggleFullscreen?.Invoke();
+        Theme.HelpTip(Loc.T("Fill the screen with the viewer; click again to go back to a window"));
         ImGui.End();
     }
 

@@ -35,7 +35,7 @@ A standalone 3D viewer for Street Fighter 6 costumes and mods. It reads the game
 ## Changes in this fork (v1.6.0)
 
 - **Auto camera:** while a motion plays, the camera follows the character and turns around it, so the move can be watched from every side. Speed, back-and-forth and on/off are in the Motion tab; left-drag pauses the automatic turn while you hold the button. With "In place" off the camera also follows the walking / dashing movement of a motion.
-- **UI scale and clean view:** Tools tab → Interface: UI scale Auto / 100–200% (fonts rasterised at that size, panel and controls follow). The buttons at the top right of the 3D view switch the auto camera and hide/show the side panel (a "Show panel" button stays on screen; no keyboard shortcut).
+- **UI scale and clean view:** Tools tab → Interface: UI scale Auto / 100–200% (fonts rasterised at that size, panel and controls follow). The buttons at the top right of the 3D view switch the auto camera, hide/show the side panel (a "Show panel" button stays on screen; no keyboard shortcut) and toggle fullscreen (the button reads "Windowed" while fullscreen).
 - **Background:** Look tab → Background: a solid colour, a vertical gradient, or a picture behind the character (any PNG/JPG/BMP, e.g. a screenshot of a stage). Brightness, ground fade and the floor grid can be adjusted; the desktop pet stays transparent.
 - **Test helpers (no window):** `--camtest`, `--motlists`, `--clips`, and `SF6_AUTOCAM=<frames>` for `--snapshot`.
 - **`--snapshot`** no longer creates an input context (it only draws one offscreen frame), which also makes it usable on machines where GLFW cannot enumerate gamepads.
@@ -137,7 +137,7 @@ This is an unofficial fan-made tool. It is not affiliated with, endorsed by or s
   - 皮膚次表面散射，以及頭髮和眼睛的著色。
 - **動作：** 可播放角色所有的動作清單，並同步播放遊戲的臉部表情（眼睛、嘴巴、眉毛）。
 - **自動運鏡（本版新增）：** 播放動作時，鏡頭會跟著角色，並自動繞著角色轉，從各個角度欣賞動作。開關、環繞速度和「來回轉動」都在「動作」分頁；按住左鍵拖曳時會暫停自動環繞，改成手動旋轉。把「原地」關掉時，鏡頭也會跟著角色的走位／衝刺移動。
-- **介面縮放與乾淨畫面（本版新增）：** 「工具」分頁 →「介面」可選介面縮放（自動／100–200%），字體會用該尺寸重新描繪，面板與控制項一起放大。3D 畫面右上角兩個按鈕：切換自動運鏡、隱藏／顯示側邊面板（收起後畫面上仍留一個「顯示面板」按鈕，沒有快捷鍵）。
+- **介面縮放與乾淨畫面（本版新增）：** 「工具」分頁 →「介面」可選介面縮放（自動／100–200%），字體會用該尺寸重新描繪，面板與控制項一起放大。3D 畫面右上角三個按鈕：切換自動運鏡、隱藏／顯示側邊面板（收起後畫面上仍留一個「顯示面板」按鈕，沒有快捷鍵）、全螢幕／視窗模式切換。
 - **背景（本版新增）：** 「畫面」分頁 →「背景」：純色、垂直漸變，或一張圖片（PNG／JPG／BMP，例如遊戲場景截圖）放在角色後面；可調亮度、地面漸隱，也可以關掉地面網格。桌寵模式仍然透明。
 - **物理：** 頭髮、衣服、晃動物理採用遊戲的物理資料，並會跟身體碰撞。
 - **桌寵模式：**

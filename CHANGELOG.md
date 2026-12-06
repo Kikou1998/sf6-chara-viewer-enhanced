@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.7.0 — 2026-12-07
+
+### Added
+
+- **Fullscreen button** in the 3D view, next to "Auto camera" / "Hide panel": fills the screen with the viewer;
+  the button then reads "Windowed" and clicking it goes back to a normal window. No keyboard shortcut.
 ## 1.6.1 — 2026-12-07
 
 ### Fixed

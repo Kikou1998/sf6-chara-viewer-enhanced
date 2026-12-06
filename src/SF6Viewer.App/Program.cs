@@ -290,6 +290,19 @@ window.Load += () =>
     }
     app = new ViewerApp(gl, editorStart, editorMode: editorMode || (uiShot && cli.Length > 3 && cli[3] == "mod"));
     if (uiShot) app.ForceTab = cli.Length > 3 ? cli[3] : "char";
+    // Fullscreen button in the 3D view: same window, toggled with F11-style semantics
+    bool fullscreen = false;   // the button is the only way in and out, so our own flag cannot desync
+    app.IsFullscreen = () => fullscreen;
+    app.ToggleFullscreen = () =>
+    {
+        try
+        {
+            bool want = !fullscreen;
+            window.WindowState = want ? WindowState.Fullscreen : WindowState.Normal;
+            fullscreen = want;
+        }
+        catch { /* the backend refused (e.g. no monitor); stay as we are */ }
+    };
     if (uiShot) app.AutoCam.Enabled = false;   // UI screenshots compare the layout, not a turning camera
     // SF6_UPDATE_PREVIEW: --uishot with the "update available" window (needs a build with an older -p:Version)
     if (uiShot && Environment.GetEnvironmentVariable("SF6_UPDATE_PREVIEW") is not null)

@@ -194,6 +194,9 @@ public static class Loc
         ["UI scale"] = "介面縮放",
         ["Bigger text and controls for high-resolution screens (4K). Applies immediately; Auto follows the screen height."] = "高解析度螢幕（4K）用的放大字體與控制項，立即生效；「跟隨系統」會依螢幕高度自動選。",
         ["Current: {0}%"] = "目前：{0}%",
+        ["Fullscreen"] = "全螢幕",
+        ["Windowed"] = "視窗模式",
+        ["Fill the screen with the viewer; click again to go back to a window"] = "把畫面填滿整個螢幕；再按一次回到視窗模式",
 
         // Tools tab
         ["Game folder"] = "遊戲資料夾",
