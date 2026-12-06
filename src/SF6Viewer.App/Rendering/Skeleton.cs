@@ -29,6 +29,9 @@ public sealed partial class Skeleton
     public bool IsEmpty => _names.Count == 0;
     public IReadOnlyList<string> Names => _names;
 
+    /// <summary>Index of a bone by name, or -1 when the skeleton has no such bone.</summary>
+    public int IndexOf(string name) => _byName.TryGetValue(name, out int i) ? i : -1;
+
     /// <summary>Adds a mesh's bones (merging by name) and returns mesh bone index → skeleton bone index.</summary>
     public int[] Add(MeshData mesh)
     {

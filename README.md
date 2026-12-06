@@ -2,6 +2,12 @@
 
 A standalone 3D viewer for Street Fighter 6 costumes and mods. It reads the game's files the same way the game does, so you can see exactly what a mod will look like in game, without starting the game.
 
+> **Unofficial fork.** This is a modified copy of [maxhorng/sf6-mod-viewer](https://github.com/maxhorng/sf6-mod-viewer)
+> that adds an **auto camera** for watching motions. Fork: [Kikou1998/sf6-chara-viewer-enhanced](https://github.com/Kikou1998/sf6-chara-viewer-enhanced).
+> Original work Copyright (C) 2026 maxhorng, GPL-3.0; the changes here are Copyright (C) 2026 Kikou1998, also GPL-3.0 (see [NOTICE](NOTICE) and
+> [CHANGELOG.md](CHANGELOG.md)). Not affiliated with the original author or Capcom.
+> Ready-to-run builds are on the [Releases](../../releases/latest) page; you need your own copy of Street Fighter 6.
+
 **[中文說明在下面](#中文說明)**
 
 ## Features
@@ -12,6 +18,7 @@ A standalone 3D viewer for Street Fighter 6 costumes and mods. It reads the game
   - Shadows, ambient occlusion, bloom and filmic tone mapping.
   - Skin with subsurface scattering, plus hair and eye shaders.
 - **Animations:** every motion list of the fighter, with the game's facial expressions (eyes, mouth, brows) played along.
+- **Auto camera (this build):** while a motion plays, the camera follows the character and turns around it, so the move can be watched from every side. Speed, back-and-forth and on/off are in the Motion tab; left-drag pauses the automatic turn while you hold the button. The auto camera follows the locomotion of a motion too (turn "In place" off to keep the character's walking / dashing movement).
 - **Physics:** hair, cloth and jiggle physics from the game's chain data, with body collisions.
 - **Desktop pet mode:**
   - The fighter stands on your desktop: transparent, always on top.
@@ -23,6 +30,13 @@ A standalone 3D viewer for Street Fighter 6 costumes and mods. It reads the game
 - **Strict mode:** like the game, show no model when a file is broken or missing, and list why. Useful to find which mod breaks a character.
 - **F5 reload:** after you install or edit a mod, only the changed files are re-read.
 - **UI language:** English and Traditional Chinese.
+
+## Changes in this fork (v1.4.0)
+
+- **Auto camera:** while a motion plays, the camera follows the character and turns around it, so the move can be watched from every side. Speed, back-and-forth and on/off are in the Motion tab; left-drag pauses the automatic turn while you hold the button. With "In place" off the camera also follows the walking / dashing movement of a motion.
+- **Test helpers (no window):** `--camtest`, `--motlists`, `--clips`, and `SF6_AUTOCAM=<frames>` for `--snapshot`.
+- **`--snapshot`** no longer creates an input context (it only draws one offscreen frame), which also makes it usable on machines where GLFW cannot enumerate gamepads.
+- Everything else is unchanged from upstream v1.3.1 (see [CHANGELOG.md](CHANGELOG.md) for the exact base commit).
 
 ## Requirements
 
@@ -105,6 +119,12 @@ This is an unofficial fan-made tool. It is not affiliated with, endorsed by or s
 
 《快打旋風 6》（Street Fighter 6）的服裝和模組 3D 檢視器。它讀取遊戲檔案的方式跟遊戲完全一樣，所以不用開遊戲，就能看到模組在遊戲裡實際的樣子。
 
+> **非官方修改版：** 本專案是 [maxhorng/sf6-mod-viewer](https://github.com/maxhorng/sf6-mod-viewer) 的 fork，
+> 加上「自動運鏡」功能（[Kikou1998/sf6-chara-viewer-enhanced](https://github.com/Kikou1998/sf6-chara-viewer-enhanced)）。
+> 原作品 Copyright (C) 2026 maxhorng，GPL-3.0；本 fork 的修改同樣以 GPL-3.0 釋出
+> （見 [NOTICE](NOTICE) 與 [CHANGELOG.md](CHANGELOG.md)）。與原作者及 Capcom 無關。
+> 編譯好的版本請到 [Releases](../../releases/latest) 下載，使用時仍需自備《快打旋風 6》。
+
 ### 功能
 
 - **跟遊戲一樣讀檔：** 讀遊戲封包和模組檔，只有遊戲本身會讀的模組檔才會被採用。支援 Fluffy Mod Manager，也會自動偵測 REFramework 的設定。
@@ -113,6 +133,7 @@ This is an unofficial fan-made tool. It is not affiliated with, endorsed by or s
   - 陰影、環境光遮蔽、光暈、電影色調。
   - 皮膚次表面散射，以及頭髮和眼睛的著色。
 - **動作：** 可播放角色所有的動作清單，並同步播放遊戲的臉部表情（眼睛、嘴巴、眉毛）。
+- **自動運鏡（本版新增）：** 播放動作時，鏡頭會跟著角色，並自動繞著角色轉，從各個角度欣賞動作。開關、環繞速度和「來回轉動」都在「動作」分頁；按住左鍵拖曳時會暫停自動環繞，改成手動旋轉。把「原地」關掉時，鏡頭也會跟著角色的走位／衝刺移動。
 - **物理：** 頭髮、衣服、晃動物理採用遊戲的物理資料，並會跟身體碰撞。
 - **桌寵模式：**
   - 角色站在桌面上，背景透明、永遠在最上層。

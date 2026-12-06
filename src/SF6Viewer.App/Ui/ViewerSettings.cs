@@ -42,6 +42,13 @@ public sealed class ViewerSettings
     /// <summary>"Skip this version": no reminder for this release tag</summary>
     public string SkippedVersion { get; set; } = "";
 
+    // Auto camera (Motion tab): keep the character in view and turn around it while a motion plays
+    public bool AutoCamera { get; set; } = true;
+    public bool AutoCamOrbit { get; set; } = true;
+    public bool AutoCamPingPong { get; set; }
+    /// <summary>Degrees per second</summary>
+    public float AutoCamSpeed { get; set; } = 18f;
+
     private static string FilePath => Path.Combine(AppContext.BaseDirectory, "viewer_settings.json");
 
     public static ViewerSettings Load()

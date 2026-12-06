@@ -20,6 +20,8 @@ public sealed partial class ViewerApp : IDisposable
 
     private readonly GL _gl;
     public OrbitCamera Camera { get; } = new();
+    /// <summary>Lets the camera follow the character and turn around it while a motion plays</summary>
+    public AutoCamera AutoCam { get; } = new();
     private readonly GridRenderer _grid;
     private readonly ModelRenderer _model;
     private readonly ViewerSettings _settings = ViewerSettings.Load();
@@ -127,6 +129,10 @@ public sealed partial class ViewerApp : IDisposable
         if (petMode || editorMode) _settings.ReadOnly = true;   // the main viewer owns viewer_settings.json
         _edits = MaterialEditStore.Load(readOnly: petMode);   // the pet shows the recolors too
         if (initial is { } sel) (_settings.LastCharacter, _settings.LastCostume, _settings.LastColor) = sel;
+        AutoCam.Enabled = _settings.AutoCamera;
+        AutoCam.Orbit = _settings.AutoCamOrbit;
+        AutoCam.PingPong = _settings.AutoCamPingPong;
+        AutoCam.OrbitSpeed = _settings.AutoCamSpeed;
         _grid = new GridRenderer(gl);
         _model = new ModelRenderer(gl);
         _post = new PostProcess(gl);
@@ -302,6 +308,35 @@ public sealed partial class ViewerApp : IDisposable
         Camera.Yaw = 0f;
         Camera.Pitch = 0.08f;
         Camera.Distance = radius / MathF.Sin(Camera.FovY * 0.5f) * 0.9f;
+        AutoCam.ResetSweep();
+    }
+
+    /// <summary>Auto camera: keep the animated character centered and turn around it (Motion tab).</summary>
+    private void UpdateAutoCamera(float dt)
+    {
+        if (!AutoCam.Enabled) return;
+        // Holding the left button turns the view by hand; the automatic turn waits until it is released
+        bool dragging = false;
+        if (ImGui.GetCurrentContext() != nint.Zero)
+        {
+            var io = ImGui.GetIO();
+            dragging = io.MouseDown[0] && !io.WantCaptureMouse;
+        }
+        var focus = AutoCamera.Focus(_model.Skeleton, _boundsMin, _boundsMax);
+        AutoCam.Update(dt, Camera, focus, dragging);
+    }
+
+    /// <summary>For --snapshot: play the motion with the auto camera, so the render tests can check the framing.</summary>
+    public void AutoCamForSnapshot(int frames)
+    {
+        AutoCam.Enabled = true;
+        for (int i = 0; i < frames; i++)
+        {
+            _anim.Update(1f / 60f, _model.Skeleton);
+            if (_settings.Physics) _model.Skeleton.Simulate(1f / 60f, _settings.PhysicsAmount, _settings.PhysicsGravityScale);
+            UpdateAutoCamera(1f / 60f);
+        }
+        AutoCam.Enabled = false;   // the capture itself must not turn the camera any further
     }
 
     private string ToVirtualPath(string input)
@@ -345,6 +380,7 @@ public sealed partial class ViewerApp : IDisposable
         }
         else _model.Skeleton.ResetPhysics();
         if (_guardFrames > 0 && --_guardFrames == 0) CrashGuard.EndLoad();
+        if (!PetMode && !EditorMode) UpdateAutoCamera(dt);   // the pet and the editor own their camera
 
         float aspect = fbHeight > 0 ? fbWidth / (float)fbHeight : 1f;
         var proj = Camera.Projection(aspect);
@@ -427,7 +463,7 @@ public sealed partial class ViewerApp : IDisposable
             else
             {
                 if (Theme.Tab(Loc.T("Character") + "##tchar", TabFlags("char"))) { Scroll("c", DrawCharacterTab); ImGui.EndTabItem(); }
-                if (Theme.Tab(Loc.T("Motion") + "##tmot", TabFlags("motion"))) { Scroll("m", () => { _anim.DrawUi(_vfs, _model.Skeleton); DrawPhysics(); }); ImGui.EndTabItem(); }
+                if (Theme.Tab(Loc.T("Motion") + "##tmot", TabFlags("motion"))) { Scroll("m", () => { _anim.DrawUi(_vfs, _model.Skeleton); DrawAutoCamera(); DrawPhysics(); }); ImGui.EndTabItem(); }
                 if (Theme.Tab(Loc.T("Look") + "##tlook", TabFlags("look"))) { Scroll("l", DrawLook); ImGui.EndTabItem(); }
                 if (Theme.Tab(Loc.T("Recolor") + "##trecolor", TabFlags("recolor"))) { Scroll("r", DrawRecolorTab); ImGui.EndTabItem(); recolorOpen = true; }
                 if (Theme.Tab(Loc.T("Tools") + "##ttools", _vfs is null && ForceTab is null ? ImGuiTabItemFlags.SetSelected : TabFlags("tools")))
@@ -754,6 +790,42 @@ public sealed partial class ViewerApp : IDisposable
     }
 
     // ---------------------------------------------------------- Motion tab (physics part)
+
+    /// <summary>Auto camera controls: follow the character and turn around it while a motion plays.</summary>
+    private void DrawAutoCamera()
+    {
+        ImGui.SeparatorText(Loc.T("Camera"));
+        bool on = AutoCam.Enabled;
+        if (ImGui.Checkbox(Loc.T("Auto camera (follow and orbit)") + "##autocam", ref on))
+        {
+            AutoCam.Enabled = on;
+            _settings.AutoCamera = on;
+            _settings.Save();
+        }
+        Theme.HelpTip(Loc.T("While a motion plays, the camera follows the character and turns around it, so you can watch the move from every side.\nLeft-drag still turns the view by hand (the automatic turn pauses while you hold the button); the wheel zooms."));
+        ImGui.BeginDisabled(!on);
+        bool orbit = AutoCam.Orbit;
+        if (ImGui.Checkbox(Loc.T("Orbit around the character") + "##camorbit", ref orbit))
+        {
+            AutoCam.Orbit = orbit;
+            _settings.AutoCamOrbit = orbit;
+            _settings.Save();
+        }
+        Theme.Row(Loc.T("Orbit speed"), LabelW);
+        float speed = AutoCam.OrbitSpeed;
+        if (ImGui.SliderFloat("##camspeed", ref speed, 0f, 90f, "%.0f deg/s")) AutoCam.OrbitSpeed = speed;
+        if (ImGui.IsItemDeactivatedAfterEdit()) { _settings.AutoCamSpeed = AutoCam.OrbitSpeed; _settings.Save(); }
+        Theme.HelpTip(Loc.T("How fast the camera goes around the character: 18 deg/s is a full turn in 20 seconds"));
+        bool pingPong = AutoCam.PingPong;
+        if (ImGui.Checkbox(Loc.T("Back and forth") + "##campingpong", ref pingPong))
+        {
+            AutoCam.PingPong = pingPong;
+            _settings.AutoCamPingPong = pingPong;
+            _settings.Save();
+        }
+        Theme.HelpTip(Loc.T("Sweep left and right instead of turning all the way around"));
+        ImGui.EndDisabled();
+    }
 
     private void DrawPhysics()
     {

@@ -18,7 +18,9 @@ namespace SF6Viewer.App.Ui;
 /// </summary>
 public static class Updater
 {
-    private const string Repo = "maxhorng/sf6-mod-viewer";
+    // Fork: this must point at YOUR repository, otherwise the viewer offers the original author's
+    // releases and "Update now" would replace this build with the upstream one.
+    private const string Repo = "Kikou1998/sf6-chara-viewer-enhanced";
     public const string ReleasesPage = $"https://github.com/{Repo}/releases/latest";
 
     public enum State { Idle, Checking, UpToDate, Available, Downloading, Installing, Installed, Failed }

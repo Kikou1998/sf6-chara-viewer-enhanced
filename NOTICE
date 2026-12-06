@@ -1,0 +1,30 @@
+SF6 Mod Viewer — Auto Camera fork
+==================================
+
+This program is based on SF6 Mod Viewer by maxhorng:
+  https://github.com/maxhorng/sf6-mod-viewer
+  Copyright (C) 2026 maxhorng
+  Licensed under the GNU General Public License v3.0 (see LICENSE).
+
+Modifications in this fork, Copyright (C) 2026 Kikou1998,
+also licensed under GPL-3.0 (2026-12-07).
+Fork: https://github.com/Kikou1998/sf6-chara-viewer-enhanced
+
+  - src/SF6Viewer.App/Rendering/AutoCamera.cs   (new file: follow + orbit camera)
+  - src/SF6Viewer.App/Rendering/Skeleton.cs     (bone lookup by name)
+  - src/SF6Viewer.App/ViewerApp.cs              (auto camera update + Motion tab UI)
+  - src/SF6Viewer.App/Program.cs                (test commands, offscreen snapshot without input)
+  - src/SF6Viewer.App/Ui/Loc.cs                 (UI texts)
+  - src/SF6Viewer.App/Ui/ViewerSettings.cs      (auto camera settings)
+  - src/SF6Viewer.App/Ui/Updater.cs             (update check points at this fork)
+  - README.md                                   (fork notice and feature text)
+
+The complete corresponding source code is
+https://github.com/Kikou1998/sf6-chara-viewer-enhanced . The ready-to-run
+build is published on the Releases page and contains no game files: the viewer
+reads the copy of Street Fighter 6 installed on the user's own computer.
+
+This is an unofficial fan-made tool. It is not affiliated with, endorsed by or
+sponsored by Capcom Co., Ltd. or by the original author. Street Fighter and all
+related names, characters and assets are trademarks and copyrights of
+Capcom Co., Ltd. Mods belong to their own authors.

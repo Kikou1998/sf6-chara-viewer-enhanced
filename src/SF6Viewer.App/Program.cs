@@ -101,6 +101,77 @@ if (cli.Length >= 3 && cli[0] == "--physinfo")
     return;
 }
 
+// --motlists <character>: the motion lists the Motion tab offers for a character (tests / debugging)
+if (cli.Length >= 2 && cli[0] == "--motlists")
+{
+    var root = SF6Viewer.App.Ui.ViewerSettings.Load().GameRoot;
+    using var vfs = SF6Viewer.Formats.Vfs.GameFileSystem.Open(root, SF6Viewer.Formats.Pak.PakKeys.TryLoad(Path.Combine(AppContext.BaseDirectory, "pak_keys.json")));
+    foreach (var e in SF6Viewer.Formats.Motion.MotionCatalog.Find(vfs, int.Parse(cli[1]))) Console.WriteLine($"{e.Label}  ({e.Path})");
+    return;
+}
+
+// --clips <character> <motlistLabel>: the clips of one motion list (tests / debugging)
+if (cli.Length >= 3 && cli[0] == "--clips")
+{
+    var root = SF6Viewer.App.Ui.ViewerSettings.Load().GameRoot;
+    using var vfs = SF6Viewer.Formats.Vfs.GameFileSystem.Open(root, SF6Viewer.Formats.Pak.PakKeys.TryLoad(Path.Combine(AppContext.BaseDirectory, "pak_keys.json")));
+    var entry = SF6Viewer.Formats.Motion.MotionCatalog.Find(vfs, int.Parse(cli[1]))
+        .FirstOrDefault(e => e.Label.Contains(cli[2], StringComparison.OrdinalIgnoreCase));
+    if (entry is null) { Console.WriteLine("no motion list matches " + cli[2]); return; }
+    var clips = SF6Viewer.Formats.Motion.MotlistFile.Read(vfs.ReadFile(entry.Path) ?? throw new FileNotFoundException(entry.Path));
+    foreach (var c in clips) Console.WriteLine($"{c.Name}  {c.FrameCount:0}f  {c.Bones.Count} tracks");
+    return;
+}
+
+// --camtest <character> <costume> [motlistLabel clipIndex frames inPlace]: drives the auto camera with a motion,
+// without a window (render / CI check). Prints the tracked bone focus, the camera target and the yaw over time.
+if (cli.Length >= 3 && cli[0] == "--camtest")
+{
+    var root = SF6Viewer.App.Ui.ViewerSettings.Load().GameRoot;
+    using var vfs = SF6Viewer.Formats.Vfs.GameFileSystem.Open(root, SF6Viewer.Formats.Pak.PakKeys.TryLoad(Path.Combine(AppContext.BaseDirectory, "pak_keys.json")));
+    int ch = int.Parse(cli[1]), co = int.Parse(cli[2]);
+    var m = SF6Viewer.App.Rendering.ModelLoader.Load(vfs, SF6Viewer.Formats.Vfs.CostumeScanner.Resolve(vfs, ch, co), new HashSet<string>(), null, readTextures: false);
+    var sk = new SF6Viewer.App.Rendering.Skeleton();
+    foreach (var p in m.Parts.OrderBy(p => p.Label.StartsWith("01") ? 0 : 1)) sk.Add(p.Mesh);
+    foreach (var p in m.Parts) if (p.Chain is not null) sk.Chains.Add(p.Chain);
+    sk.AttachSimulatedBones();
+
+    var anim = new SF6Viewer.App.AnimationController();
+    anim.SetCharacter(vfs, ch);
+    if (cli.Length > 3) anim.SelectForSnapshot(vfs, ch, cli[3], cli.Length > 4 ? int.Parse(cli[4]) : 0, 0f);
+    anim.InPlace = cli.Length > 6 && bool.TryParse(cli[6], out bool ip) && ip;
+    anim.Playing = true;
+    Console.WriteLine($"clip {anim.Clip?.Name ?? "(none)"} frames {anim.Clip?.FrameCount ?? 0} inPlace {anim.InPlace}");
+
+    var cam = new SF6Viewer.App.Rendering.OrbitCamera();
+    var mn = m.BoundsMin;
+    var mx = m.BoundsMax;
+    float radius = MathF.Max(0.05f, (mx - mn).Length() * 0.5f);
+    cam.Target = (mn + mx) * 0.5f;
+    cam.Pitch = 0.08f;
+    cam.Distance = radius / MathF.Sin(cam.FovY * 0.5f) * 0.9f;
+    var auto = new SF6Viewer.App.Rendering.AutoCamera { Enabled = true, Orbit = true, OrbitSpeed = cli.Length > 7 ? float.Parse(cli[7]) : 18f };
+
+    int frames = cli.Length > 5 ? int.Parse(cli[5]) : 240;
+    float yaw0 = cam.Yaw;
+    Vector3 startHip = default, focus = default;
+    for (int f = 0; f < frames; f++)
+    {
+        anim.Update(1f / 60f, sk);
+        focus = SF6Viewer.App.Rendering.AutoCamera.Focus(sk, mn, mx);
+        if (f == 0) startHip = focus;
+        auto.Update(1f / 60f, cam, focus, false);
+        if (f % 60 == 0 || f == frames - 1)
+            Console.WriteLine($"frame {f,4}: focus {Vec(focus)} target {Vec(cam.Target)} yaw {(cam.Yaw - yaw0) * 180f / MathF.PI,7:F1}deg dist {cam.Distance:F2}");
+    }
+    float yawDeg = (cam.Yaw - yaw0) * 180f / MathF.PI;
+    Console.WriteLine($"character moved {Vec(focus - startHip)}");
+    Console.WriteLine($"follow error {Vector3.Distance(cam.Target, focus):F4}  yaw turned {yawDeg:F1}deg  expected {auto.OrbitSpeed * frames / 60f:F1}deg");
+    return;
+}
+
+static string Vec(Vector3 v) => $"({v.X,6:F2},{v.Y,6:F2},{v.Z,6:F2})";
+
 // --physfit <listFile> [startKnobs]: fits the physics knobs to several captures; each line of the list: character costume capturePrefix
 if (cli.Length >= 2 && cli[0] == "--physfit")
 {
@@ -175,8 +246,8 @@ var options = WindowOptions.Default with
 
 using var window = Window.Create(options);
 GL gl = null!;
-IInputContext input = null!;
-ImGuiController imgui = null!;
+IInputContext? input = null;
+ImGuiController? imgui = null;
 ViewerApp app = null!;
 Vector2? lastMouse = null;
 
@@ -184,12 +255,17 @@ window.Load += () =>
 {
     if (!snapshotMode && !uiShot) SF6Viewer.App.Ui.WindowIcon.Apply(window);
     gl = window.CreateOpenGL();
-    input = window.CreateInput();
     var uiSettings = SF6Viewer.App.Ui.ViewerSettings.Load();
     SF6Viewer.App.Ui.Loc.Set(uiShot && cli.Length > 2 ? cli[2] : uiSettings.Language);
-    imgui = new ImGuiController(gl, window, input, () => SF6Viewer.App.Ui.Theme.Setup(uiSettings.GameRoot));
+    // --snapshot draws one offscreen frame and never looks at the mouse or keyboard: skip the input window entirely
+    if (!snapshotMode)
+    {
+        input = window.CreateInput();
+        imgui = new ImGuiController(gl, window, input, () => SF6Viewer.App.Ui.Theme.Setup(uiSettings.GameRoot));
+    }
     app = new ViewerApp(gl, editorStart, editorMode: editorMode || (uiShot && cli.Length > 3 && cli[3] == "mod"));
     if (uiShot) app.ForceTab = cli.Length > 3 ? cli[3] : "char";
+    if (uiShot) app.AutoCam.Enabled = false;   // UI screenshots compare the layout, not a turning camera
     // SF6_UPDATE_PREVIEW: --uishot with the "update available" window (needs a build with an older -p:Version)
     if (uiShot && Environment.GetEnvironmentVariable("SF6_UPDATE_PREVIEW") is not null)
     {
@@ -203,6 +279,7 @@ window.Load += () =>
         if (app.Settings.CheckUpdates) SF6Viewer.App.Ui.Updater.Check(app.Settings, manual: false);
     }
 
+    if (input is null) return;   // --snapshot
     var keyboard = input.Keyboards.FirstOrDefault();
     if (keyboard is not null) app.GetClipboard = () => keyboard.ClipboardText;
 
@@ -251,6 +328,10 @@ window.Render += dt =>
         if (cli.Length > 7) app.SetAnimationForSnapshot(cli[7], cli.Length > 8 ? int.Parse(cli[8]) : 0, cli.Length > 9 ? float.Parse(cli[9]) : 0f);
         if (cli.Length > 10) app.WarmUpForSnapshot(int.Parse(cli[10]));
         app.FrameForSnapshot(cli.Length > 4 ? float.Parse(cli[4]) : 0f, cli.Length > 5 ? cli[5] : "full");
+        // SF6_AUTOCAM=<frames>: run the auto camera before the capture (render checks for the follow / orbit feature)
+        if (Environment.GetEnvironmentVariable("SF6_AUTOCAM") is { } autoCamFrames)
+            app.AutoCamForSnapshot(int.TryParse(autoCamFrames, out int acn) ? acn : 120);
+        else app.AutoCam.Enabled = false;   // --snapshot keeps the framing it asked for
         SF6Viewer.App.Rendering.Snapshot.Capture(gl, 1024, 1024, (w, h) => app.RenderScene(w, h), cli[1]);
         Console.WriteLine(app.Status);
         foreach (var w in app.Warnings) Console.WriteLine("  warning: " + w);
@@ -258,20 +339,20 @@ window.Render += dt =>
         return;
     }
 
-    imgui.Update((float)dt);
+    imgui!.Update((float)dt);
     var fb = window.FramebufferSize;
     if (uiShot)
     {
         app.Update();
         app.DrawUi();
-        if (app.IsLoading || ++uiFrames < 30) { imgui.Render(); return; }
-        SF6Viewer.App.Rendering.Snapshot.Capture(gl, fb.X, fb.Y, (w, h) => { app.RenderScene(w, h); imgui.Render(); }, cli[1]);
+        if (app.IsLoading || ++uiFrames < 30) { imgui!.Render(); return; }
+        SF6Viewer.App.Rendering.Snapshot.Capture(gl, fb.X, fb.Y, (w, h) => { app.RenderScene(w, h); imgui!.Render(); }, cli[1]);
         window.Close();
         return;
     }
     app.RenderScene(fb.X, fb.Y);
     app.DrawUi();
-    imgui.Render();
+    imgui!.Render();
 };
 
 window.FramebufferResize += size => gl.Viewport(size);
@@ -279,8 +360,8 @@ window.FramebufferResize += size => gl.Viewport(size);
 window.Closing += () =>
 {
     app.Dispose();
-    imgui.Dispose();
-    input.Dispose();
+    imgui?.Dispose();
+    input?.Dispose();
     gl.Dispose();
 };
 

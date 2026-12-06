@@ -116,6 +116,15 @@ public static class Loc
         ["{0} swinging bones"] = "{0} 根擺動骨骼",
         [" (game physics data)"] = "（遊戲物理資料）",
         [" (guessed from bone names)"] = "（依骨骼名稱推測）",
+        ["Camera"] = "鏡頭",
+        ["Auto camera (follow and orbit)"] = "自動運鏡（跟隨＋環繞）",
+        ["While a motion plays, the camera follows the character and turns around it, so you can watch the move from every side.\nLeft-drag still turns the view by hand (the automatic turn pauses while you hold the button); the wheel zooms."] =
+            "播放動作時，鏡頭會跟著角色，並自動繞著角色轉，讓你可以從各個角度欣賞動作。\n按住左鍵拖曳時會暫停自動環繞，改成手動旋轉；滾輪縮放。",
+        ["Orbit around the character"] = "繞著角色環繞",
+        ["Orbit speed"] = "環繞速度",
+        ["How fast the camera goes around the character: 18 deg/s is a full turn in 20 seconds"] = "鏡頭繞角色轉多快：18 度/秒 等於 20 秒轉一圈",
+        ["Back and forth"] = "來回轉動",
+        ["Sweep left and right instead of turning all the way around"] = "左右來回轉，而不是一直繞圈",
 
         // Look tab
         ["Lighting"] = "光線",
