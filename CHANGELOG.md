@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.7.1 — 2026-12-07
+
+### Changed
+
+- **Fullscreen is borderless now**: an undecorated window at the monitor's size, with no display mode switch
+  (like WoW / Dota 2). Alt-Tab is instant and the desktop layout is untouched. 1.7.0 used exclusive fullscreen.
 ## 1.7.0 — 2026-12-07
 
 ### Added

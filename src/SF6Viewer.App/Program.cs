@@ -291,17 +291,36 @@ window.Load += () =>
     app = new ViewerApp(gl, editorStart, editorMode: editorMode || (uiShot && cli.Length > 3 && cli[3] == "mod"));
     if (uiShot) app.ForceTab = cli.Length > 3 ? cli[3] : "char";
     // Fullscreen button in the 3D view: same window, toggled with F11-style semantics
-    bool fullscreen = false;   // the button is the only way in and out, so our own flag cannot desync
+    // Borderless fullscreen (like WoW / Dota 2): no video mode switch, just an undecorated window at monitor size
+    bool fullscreen = false;
+    var savedBorder = WindowBorder.Resizable;
+    var savedPosition = new Vector2D<int>(0, 0);
+    var savedSize = new Vector2D<int>(1600, 900);
     app.IsFullscreen = () => fullscreen;
     app.ToggleFullscreen = () =>
     {
         try
         {
-            bool want = !fullscreen;
-            window.WindowState = want ? WindowState.Fullscreen : WindowState.Normal;
-            fullscreen = want;
+            if (!fullscreen)
+            {
+                savedBorder = window.WindowBorder;
+                savedPosition = window.Position;
+                savedSize = window.Size;
+                var bounds = (window.Monitor?.Bounds) ?? new Rectangle<int>(0, 0, savedSize.X, savedSize.Y);
+                window.WindowBorder = WindowBorder.Hidden;
+                window.Position = new Vector2D<int>(bounds.Origin.X, bounds.Origin.Y);
+                window.Size = new Vector2D<int>(bounds.Size.X, bounds.Size.Y);
+                fullscreen = true;
+            }
+            else
+            {
+                window.WindowBorder = savedBorder;
+                window.Position = savedPosition;
+                window.Size = savedSize;
+                fullscreen = false;
+            }
         }
-        catch { /* the backend refused (e.g. no monitor); stay as we are */ }
+        catch { /* the backend refused; keep the current state */ }
     };
     if (uiShot) app.AutoCam.Enabled = false;   // UI screenshots compare the layout, not a turning camera
     // SF6_UPDATE_PREVIEW: --uishot with the "update available" window (needs a build with an older -p:Version)
