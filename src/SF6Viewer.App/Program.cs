@@ -308,11 +308,16 @@ window.Load += () =>
                 savedPosition = window.Position;
                 savedSize = window.Size;
                 savedTopMost = window.TopMost;
-                var bounds = (window.Monitor?.Bounds) ?? new Rectangle<int>(0, 0, savedSize.X, savedSize.Y);
+                // Silk's IMonitor.Bounds is the WORK area (taskbar excluded); the video mode is the full screen.
+                var monitor = window.Monitor;
+                var area = monitor?.Bounds ?? new Rectangle<int>(0, 0, savedSize.X, savedSize.Y);
+                var resolution = area.Size;
+                if (monitor is { } m && m.VideoMode.Resolution is { } modeSize) resolution = modeSize;
+                if (resolution.X <= 0 || resolution.Y <= 0) resolution = area.Size;
                 window.WindowBorder = WindowBorder.Hidden;
-                window.Position = new Vector2D<int>(bounds.Origin.X, bounds.Origin.Y);
-                window.Size = new Vector2D<int>(bounds.Size.X, bounds.Size.Y);
-                window.TopMost = true;   // borderless fullscreen stays above the taskbar and other windows
+                window.Position = new Vector2D<int>(area.Origin.X, area.Origin.Y);
+                window.Size = new Vector2D<int>(resolution.X, resolution.Y);
+                window.TopMost = true;   // raise after resizing, so the window covers the taskbar area
                 fullscreen = true;
             }
             else

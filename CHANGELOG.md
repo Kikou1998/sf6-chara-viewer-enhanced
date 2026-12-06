@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.7.3 — 2026-12-07
+
+### Fixed
+
+- **Borderless fullscreen did not cover the taskbar.** Silk's `IMonitor.Bounds` is the *work area* (taskbar
+  excluded), so the window stopped above the taskbar. The window is now sized with the monitor's video mode
+  resolution, and raised as topmost afterwards, so the whole screen (taskbar included) is covered.
 ## 1.7.2 — 2026-12-07
 
 ### Changed
