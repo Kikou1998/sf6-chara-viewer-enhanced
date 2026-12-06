@@ -31,6 +31,17 @@ Look tab -> Background:
     grid off. The picture stays on your PC and is only uploaded to the GPU.
   The desktop pet stays transparent.
 
+UI scale and clean view (new in this fork)
+------------------------------------------
+Tools tab -> Interface -> UI scale: Auto, 100%, 125%, 150%, 175%, 200%.
+The fonts are drawn at that size (sharp) and the panel, controls and the
+startup window follow. "Auto" picks a scale from the screen height (4K -> 150%).
+
+The two buttons at the top right of the 3D view:
+  - "Auto camera": switches the follow + 360 degree orbit on/off.
+  - "Hide panel": hides the side panel for a clean view of the animation. A
+    "Show panel" button stays in the same corner, so there is no shortcut to
+    remember.
 Mouse: left drag = orbit, right drag = pan, wheel = zoom, F5 = reload.
 
 The rest of the program is the same as the original:

@@ -60,6 +60,10 @@ public sealed class ViewerSettings
     /// <summary>Lower part of the screen that fades into the bottom colour (0 = off)</summary>
     public float BackgroundHorizon { get; set; } = 0.25f;
     public bool ShowGrid { get; set; } = true;
+    // Interface
+    /// <summary>0 = automatic (from the screen height), otherwise 100..200 (percent)</summary>
+    public int UiScale { get; set; }
+    public bool PanelVisible { get; set; } = true;
 
     private static string FilePath => Path.Combine(AppContext.BaseDirectory, "viewer_settings.json");
 

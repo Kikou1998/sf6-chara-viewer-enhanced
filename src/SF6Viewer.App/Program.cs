@@ -235,19 +235,38 @@ if (cli.Length > 0 && cli[0] == "--pet") { SF6Viewer.App.DesktopPet.PetHost.Run(
 // Only the main viewer window keeps the "what was loading" marker (it remembers the costume that crashed it)
 SF6Viewer.App.Ui.CrashGuard.MarkerEnabled = (!snapshotMode && !uiShot && !editorMode) || Environment.GetEnvironmentVariable("SF6_GUARD_TEST") is not null;
 
+var bootSettings = SF6Viewer.App.Ui.ViewerSettings.Load();
+float bootScale = SF6Viewer.App.Ui.Theme.ResolveScale(bootSettings.UiScale);
+int bootW = (int)(1600 * bootScale), bootH = (int)(900 * bootScale);
+try
+{
+    var screen = System.Windows.Forms.Screen.PrimaryScreen?.Bounds ?? new System.Drawing.Rectangle(0, 0, 1920, 1080);
+    if (bootH > screen.Height * 0.92f) { float k = screen.Height * 0.92f / bootH; bootW = (int)(bootW * k); bootH = (int)(bootH * k); }
+    if (bootW > screen.Width * 0.92f) { float k = screen.Width * 0.92f / bootW; bootW = (int)(bootW * k); bootH = (int)(bootH * k); }
+}
+catch { /* keep 1600x900 */ }
+
 var options = WindowOptions.Default with
 {
     IsVisible = !snapshotMode && !uiShot,
-    Size = new Vector2D<int>(1600, 900),
+    Size = new Vector2D<int>(snapshotMode || uiShot ? 1600 : bootW, snapshotMode || uiShot ? 900 : bootH),
     Title = editorMode ? "SF6 Mod Color Editor" : "SF6 Mod & Costume Viewer",
     API = new GraphicsAPI(ContextAPI.OpenGL, ContextProfile.Core, ContextFlags.ForwardCompatible, new APIVersion(3, 3)),
     Samples = 4,
 };
 
+// --uishot on a bigger virtual screen (e.g. SF6_UISHOT_SIZE=2560x1440) to preview the UI at 4K
+if (uiShot && Environment.GetEnvironmentVariable("SF6_UISHOT_SIZE") is { } shotSize)
+{
+    var sizeParts = shotSize.Split('x');
+    if (sizeParts.Length == 2 && int.TryParse(sizeParts[0], out int sw) && int.TryParse(sizeParts[1], out int sh))
+        options = options with { Size = new Vector2D<int>(sw, sh) };
+}
 using var window = Window.Create(options);
 GL gl = null!;
 IInputContext? input = null;
 ImGuiController? imgui = null;
+SF6Viewer.App.Rendering.OffscreenUi? ui = null;   // --uishot: ImGui without an input context
 ViewerApp app = null!;
 Vector2? lastMouse = null;
 
@@ -257,8 +276,14 @@ window.Load += () =>
     gl = window.CreateOpenGL();
     var uiSettings = SF6Viewer.App.Ui.ViewerSettings.Load();
     SF6Viewer.App.Ui.Loc.Set(uiShot && cli.Length > 2 ? cli[2] : uiSettings.Language);
+    SF6Viewer.App.Ui.Theme.Scale = SF6Viewer.App.Ui.Theme.ResolveScale(uiSettings.UiScale);
     // --snapshot draws one offscreen frame and never looks at the mouse or keyboard: skip the input window entirely
-    if (!snapshotMode)
+    if (uiShot)
+    {
+        // Offscreen UI check: no input context (machines without a gamepad cannot create one), just ImGui + a renderer
+        ui = new SF6Viewer.App.Rendering.OffscreenUi(gl, uiSettings.GameRoot);
+    }
+    else if (!snapshotMode)
     {
         input = window.CreateInput();
         imgui = new ImGuiController(gl, window, input, () => SF6Viewer.App.Ui.Theme.Setup(uiSettings.GameRoot));
@@ -339,17 +364,23 @@ window.Render += dt =>
         return;
     }
 
-    imgui!.Update((float)dt);
     var fb = window.FramebufferSize;
     if (uiShot)
     {
+        app.ApplyPendingUiScale();
+        // SF6_UISHOT_SCALE_TEST=<scale>: change the UI scale mid-screenshot (tests the live font rebuild)
+        if (uiFrames == 60 && Environment.GetEnvironmentVariable("SF6_UISHOT_SCALE_TEST") is { } scaleTest)
+            SF6Viewer.App.Ui.Theme.Rebuild(gl, app.Settings.GameRoot, float.Parse(scaleTest, System.Globalization.CultureInfo.InvariantCulture));
+        ui!.NewFrame(fb.X, fb.Y, (float)dt);
         app.Update();
         app.DrawUi();
-        if (app.IsLoading || ++uiFrames < 30) { imgui!.Render(); return; }
-        SF6Viewer.App.Rendering.Snapshot.Capture(gl, fb.X, fb.Y, (w, h) => { app.RenderScene(w, h); imgui!.Render(); }, cli[1]);
+        if (app.IsLoading || ++uiFrames < 120) { ui.Render(fb.X, fb.Y); return; }
+        SF6Viewer.App.Rendering.Snapshot.Capture(gl, fb.X, fb.Y, (w, h) => { app.RenderScene(w, h); ui.Render(w, h); }, cli[1]);
         window.Close();
         return;
     }
+    app.ApplyPendingUiScale();
+    imgui!.Update((float)dt);
     app.RenderScene(fb.X, fb.Y);
     app.DrawUi();
     imgui!.Render();
@@ -360,6 +391,7 @@ window.FramebufferResize += size => gl.Viewport(size);
 window.Closing += () =>
 {
     app.Dispose();
+    ui?.Dispose();
     imgui?.Dispose();
     input?.Dispose();
     gl.Dispose();

@@ -184,6 +184,16 @@ public static class Loc
         ["The floor grid; turn it off for a picture background"] = "地面網格；用圖片背景時可以關掉",
         ["Background: {0}"] = "背景：{0}",
         ["Background picture could not be read"] = "背景圖片讀取失敗",
+        // Interface / viewport buttons
+        ["Interface"] = "介面",
+        ["Auto camera"] = "自動運鏡",
+        ["Follow the character and turn around it"] = "跟著角色移動，並繞著角色轉",
+        ["Hide panel"] = "隱藏面板",
+        ["Show panel"] = "顯示面板",
+        ["Hide the side panel to watch the animation without the UI"] = "收起側邊面板，只看角色動畫",
+        ["UI scale"] = "介面縮放",
+        ["Bigger text and controls for high-resolution screens (4K). Applies immediately; Auto follows the screen height."] = "高解析度螢幕（4K）用的放大字體與控制項，立即生效；「跟隨系統」會依螢幕高度自動選。",
+        ["Current: {0}%"] = "目前：{0}%",
 
         // Tools tab
         ["Game folder"] = "遊戲資料夾",

@@ -1,5 +1,37 @@
 # Changelog
 
+## 1.6.0 — 2026-12-07
+
+Base: same upstream v1.3.1 commit as 1.4.0 / 1.5.0.
+
+### Added
+
+- **UI scale** (Tools tab → Interface): Auto / 100% / 125% / 150% / 175% / 200%. The fonts are rasterised at
+  the chosen size (sharp, not upscaled bitmaps), and padding, panel width, control sizes and the startup window
+  size follow the same scale. Auto picks a scale from the primary screen height (4K → 150%).
+- **Panel on/off button** in the 3D view: hides the side panel for a clean view of the animation, leaving a
+  "Show panel" button on screen. No keyboard shortcut, as requested. The choice is remembered.
+- **Auto camera button** in the 3D view: switches the follow + 360° orbit on/off without opening the panel;
+  it is the same setting as "Auto camera" in the Motion tab.
+- **`--uishot` now works without an input context** (new `Rendering/OffscreenUi.cs`): it renders the real ImGui
+  UI with a small dedicated renderer instead of Silk's ImGuiController. `SF6_UISHOT_SIZE=2560x1440` renders a
+  bigger virtual screen for UI checks at 4K.
+
+### Changed
+
+- `Theme` keeps a UI scale, rasterises the fonts at `18 * scale` / `23 * scale` and scales the ImGui style;
+  changing the scale in the Tools tab rebuilds the font atlas immediately.
+- Window size at startup is scaled with the UI scale (clamped to the screen).
+
+### Files touched (in addition to 1.5.0)
+
+- `src/SF6Viewer.App/Rendering/OffscreenUi.cs` (new)
+- `src/SF6Viewer.App/Ui/Theme.cs`
+- `src/SF6Viewer.App/ViewerApp.cs`
+- `src/SF6Viewer.App/Program.cs`
+- `src/SF6Viewer.App/Ui/ViewerSettings.cs`
+- `src/SF6Viewer.App/Ui/Loc.cs`
+- `packaging/README.txt`, `README.md`
 ## 1.5.0 — 2026-12-07
 
 Base: [maxhorng/sf6-mod-viewer](https://github.com/maxhorng/sf6-mod-viewer) v1.3.1

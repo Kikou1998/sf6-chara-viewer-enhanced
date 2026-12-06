@@ -25,6 +25,9 @@ public sealed partial class ViewerApp : IDisposable
     /// <summary>Backdrop of the 3D view: solid colour, gradient or picture (Look tab)</summary>
     private readonly Background _background = new();
     private Task<string?>? _bgPick;
+    // Interface: panel visibility and a pending UI scale change (applied before the next ImGui frame)
+    private bool _panelOpen = true;
+    private float? _pendingUiScale;
     private readonly GridRenderer _grid;
     private readonly ModelRenderer _model;
     private readonly ViewerSettings _settings = ViewerSettings.Load();
@@ -144,6 +147,7 @@ public sealed partial class ViewerApp : IDisposable
         _background.ImageBrightness = Math.Clamp(_settings.BackgroundBrightness, 0.05f, 2f);
         _background.Horizon = Math.Clamp(_settings.BackgroundHorizon, 0f, 1f);
         _background.ShowGrid = _settings.ShowGrid;
+        _panelOpen = _settings.PanelVisible;
         _grid = new GridRenderer(gl);
         _model = new ModelRenderer(gl);
         _post = new PostProcess(gl);
@@ -465,7 +469,7 @@ public sealed partial class ViewerApp : IDisposable
 
     // ------------------------------------------------------------------ UI
 
-    private const float PanelWidth = 400;
+    private static float PanelWidth => Theme.Px(400);
     private string _search = "";
     /// <summary>--uishot: open this tab (char, motion, look, tools)</summary>
     public string? ForceTab { get; set; }
@@ -475,9 +479,13 @@ public sealed partial class ViewerApp : IDisposable
     public void DrawUi()
     {
         var io = ImGui.GetIO();
-        float panelW = MathF.Min(PanelWidth, io.DisplaySize.X * 0.5f);
+        bool showPanel = EditorMode || _panelOpen;
+        float panelW = showPanel ? MathF.Min(PanelWidth, io.DisplaySize.X * 0.5f) : 0f;
         Camera.ShiftX = io.DisplaySize.X > 0 ? panelW / io.DisplaySize.X : 0;   // center the character in the free area
 
+        // The whole side panel can be hidden for a clean view; DrawViewportButtons keeps a "Show panel" button on screen
+        if (showPanel)
+        {
         ImGui.SetNextWindowPos(Vector2.Zero, ImGuiCond.Always);
         ImGui.SetNextWindowSize(new Vector2(panelW, io.DisplaySize.Y), ImGuiCond.Always);
         ImGui.Begin("##panel", ImGuiWindowFlags.NoTitleBar | ImGuiWindowFlags.NoResize | ImGuiWindowFlags.NoMove
@@ -514,8 +522,10 @@ public sealed partial class ViewerApp : IDisposable
             DrawPetCard();
         }
         ImGui.End();
+        }
 
         DrawViewportOverlay(panelW);
+        if (!EditorMode && !PetMode) DrawViewportButtons();
         if (!EditorMode) Updater.DrawPrompt(_settings);
         DrawCrashNotice();
     }
@@ -556,7 +566,7 @@ public sealed partial class ViewerApp : IDisposable
         if (!open) _previousCrash = null;
     }
 
-    private const float PetCardHeight = 80;
+    private static float PetCardHeight => Theme.Px(80);
 
     private void DrawPetCard()
     {
@@ -577,15 +587,15 @@ public sealed partial class ViewerApp : IDisposable
 
         var text = new Vector4(1, 1, 1, enabled ? 1f : 0.45f);
         ImGui.PushFont(Theme.Title);
-        dl.AddText(pos + new Vector2(20, 13), ImGui.GetColorU32(text), Loc.T("Desktop pet"));
+        dl.AddText(pos + new Vector2(Theme.Px(20), Theme.Px(13)), ImGui.GetColorU32(text), Loc.T("Desktop pet"));
         ImGui.PopFont();
         string sub = Loc.F("Put {0} on your desktop", Loc.Fighter(_settings.LastCharacter));
-        dl.AddText(pos + new Vector2(20, 47), ImGui.GetColorU32(text with { W = text.W * 0.8f }), sub);
+        dl.AddText(pos + new Vector2(Theme.Px(20), Theme.Px(47)), ImGui.GetColorU32(text with { W = text.W * 0.8f }), sub);
 
         // Play badge on the right
-        var c = pos + new Vector2(size.X - 42, size.Y / 2);
-        dl.AddCircleFilled(c, 24, ImGui.GetColorU32(new Vector4(1, 1, 1, enabled ? 0.95f : 0.3f)), 32);
-        dl.AddTriangleFilled(c + new Vector2(-7, -11), c + new Vector2(-7, 11), c + new Vector2(12, 0), ImGui.GetColorU32(bg));
+        var c = pos + new Vector2(size.X - Theme.Px(42), size.Y / 2);
+        dl.AddCircleFilled(c, Theme.Px(24), ImGui.GetColorU32(new Vector4(1, 1, 1, enabled ? 0.95f : 0.3f)), 32);
+        dl.AddTriangleFilled(c + new Vector2(Theme.Px(-7), Theme.Px(-11)), c + new Vector2(Theme.Px(-7), Theme.Px(11)), c + new Vector2(Theme.Px(12), 0), ImGui.GetColorU32(bg));
 
         if (clicked) LaunchPet();
     }
@@ -612,7 +622,7 @@ public sealed partial class ViewerApp : IDisposable
         string[] langs = ["auto", "zh", "en"];
         string[] langNames = [Loc.T("Auto"), "中文", "English"];
         int li = Math.Max(0, Array.IndexOf(langs, _settings.Language));
-        float comboW = 108;
+        float comboW = Theme.Px(108);
         ImGui.SameLine(ImGui.GetContentRegionMax().X - comboW);
         ImGui.SetNextItemWidth(comboW);
         if (ImGui.BeginCombo("##lang", langNames[li]))
@@ -623,7 +633,7 @@ public sealed partial class ViewerApp : IDisposable
         }
         Theme.HelpTip(Loc.T("Language"));
 
-        if (Theme.PrimaryButton((_loading is null ? Loc.T("Reload") + "  (F5)" : Loc.T("Loading...")) + "##reload", new Vector2(-1, 38))) Reload();
+        if (Theme.PrimaryButton((_loading is null ? Loc.T("Reload") + "  (F5)" : Loc.T("Loading...")) + "##reload", new Vector2(-1, Theme.Px(38)))) Reload();
         Theme.HelpTip(Loc.T("Re-read changed files (F5). Use it after installing or changing a mod."));
 
         ImGui.PushStyleColor(ImGuiCol.Text, Theme.TextDim);
@@ -646,9 +656,9 @@ public sealed partial class ViewerApp : IDisposable
             string title = Loc.Fighter(_settings.LastCharacter);
             string sub = $"{Loc.T("Costume")} {_settings.LastCostume}" + (_settings.LastColor >= 0 ? $"  ·  {Loc.T("Color")} {_settings.LastColor}" : "");
             var ts = ImGui.CalcTextSize(title);
-            dl.AddText(new Vector2(panelW + 24, 18), ImGui.GetColorU32(new Vector4(1, 1, 1, 0.92f)), title);
+            dl.AddText(new Vector2(panelW + Theme.Px(24), Theme.Px(18)), ImGui.GetColorU32(new Vector4(1, 1, 1, 0.92f)), title);
             ImGui.PopFont();
-            dl.AddText(new Vector2(panelW + 24, 18 + ts.Y + 2), ImGui.GetColorU32(Theme.TextDim), sub);
+            dl.AddText(new Vector2(panelW + Theme.Px(24), Theme.Px(18) + ts.Y + 2), ImGui.GetColorU32(Theme.TextDim), sub);
         }
         if (_loading is not null)
         {
@@ -678,14 +688,55 @@ public sealed partial class ViewerApp : IDisposable
             }
         }
 
-        // Mouse hints, bottom of the view
+        // Mouse hints, bottom of the view (hidden with the panel for a clean picture)
+        if (!_panelOpen && !EditorMode) return;
         string hint = Loc.T("Left drag: orbit    Right drag: pan    Wheel: zoom    F5: reload");
         var hs = ImGui.CalcTextSize(hint);
-        var p = new Vector2(panelW + (freeW - hs.X) / 2, io.DisplaySize.Y - hs.Y - 16);
-        dl.AddRectFilled(p - new Vector2(14, 7), p + hs + new Vector2(14, 7), ImGui.GetColorU32(new Vector4(0, 0, 0, 0.4f)), 8);
+        var p = new Vector2(panelW + (freeW - hs.X) / 2, io.DisplaySize.Y - hs.Y - Theme.Px(16));
+        dl.AddRectFilled(p - new Vector2(Theme.Px(14), Theme.Px(7)), p + hs + new Vector2(Theme.Px(14), Theme.Px(7)), ImGui.GetColorU32(new Vector4(0, 0, 0, 0.4f)), 8);
         dl.AddText(p, ImGui.GetColorU32(new Vector4(1, 1, 1, 0.7f)), hint);
     }
 
+    /// <summary>Always-visible buttons in the 3D view: the auto camera switch and the panel switch.</summary>
+    private void DrawViewportButtons()
+    {
+        var io = ImGui.GetIO();
+        float pad = Theme.Px(14);
+        ImGui.SetNextWindowPos(new Vector2(io.DisplaySize.X - pad, pad), ImGuiCond.Always, new Vector2(1f, 0f));
+        ImGui.SetNextWindowBgAlpha(0.55f);
+        ImGui.PushStyleVar(ImGuiStyleVar.WindowPadding, new Vector2(Theme.Px(8), Theme.Px(8)));
+        bool open = ImGui.Begin("##viewbuttons", ImGuiWindowFlags.NoDecoration | ImGuiWindowFlags.AlwaysAutoResize
+            | ImGuiWindowFlags.NoSavedSettings | ImGuiWindowFlags.NoMove | ImGuiWindowFlags.NoFocusOnAppearing);
+        ImGui.PopStyleVar();
+        if (!open) { ImGui.End(); return; }
+
+        bool auto = AutoCam.Enabled;
+        if (Theme.Chip(Loc.T("Auto camera") + "##vbcam", auto, new Vector2(0, Theme.Px(30))))
+        {
+            AutoCam.Enabled = !auto;
+            _settings.AutoCamera = AutoCam.Enabled;
+            _settings.Save();
+        }
+        Theme.HelpTip(Loc.T("Follow the character and turn around it"));
+        ImGui.SameLine();
+        if (Theme.Chip((_panelOpen ? Loc.T("Hide panel") : Loc.T("Show panel")) + "##vbpanel", false, new Vector2(0, Theme.Px(30))))
+        {
+            _panelOpen = !_panelOpen;
+            _settings.PanelVisible = _panelOpen;
+            _settings.Save();
+        }
+        Theme.HelpTip(Loc.T("Hide the side panel to watch the animation without the UI"));
+        ImGui.End();
+    }
+
+    /// <summary>Applies a UI scale chosen in the Tools tab (the font atlas is rebuilt before the next frame).</summary>
+    public void ApplyPendingUiScale()
+    {
+        if (_pendingUiScale is not float s) return;
+        _pendingUiScale = null;
+        if (MathF.Abs(s - Theme.Scale) < 0.001f) return;
+        Theme.Rebuild(_gl, _settings.GameRoot, s);
+    }
     // ---------------------------------------------------------- Character tab
 
     private void DrawCharacterTab()
@@ -724,7 +775,7 @@ public sealed partial class ViewerApp : IDisposable
             foreach (var c in list)
             {
                 cf.Next();
-                if (Theme.Chip($"{c}##cos{c}", c == cos, new Vector2(52, 32)) && c != cos)
+                if (Theme.Chip($"{c}##cos{c}", c == cos, new Vector2(Theme.Px(52), Theme.Px(32))) && c != cos)
                     LoadCostume(ch, c, frame: false);   // keep the camera when switching costumes, for easy comparison
                 Theme.HelpTip($"{Loc.T("Costume")} {c:000}");
             }
@@ -740,10 +791,10 @@ public sealed partial class ViewerApp : IDisposable
             foreach (var c in _colors)
             {
                 kf.Next();
-                if (Theme.Chip($"{c}##col{c}", c == col, new Vector2(44, 32)) && c != col) { _settings.LastColor = c; LoadCostume(ch, cos, frame: false); }
+                if (Theme.Chip($"{c}##col{c}", c == col, new Vector2(Theme.Px(44), Theme.Px(32))) && c != col) { _settings.LastColor = c; LoadCostume(ch, cos, frame: false); }
             }
             kf.Next();
-            if (Theme.Chip(Loc.T("Off") + "##coloff", col < 0, new Vector2(44, 32)) && col >= 0) { _settings.LastColor = -1; LoadCostume(ch, cos, frame: false); }
+            if (Theme.Chip(Loc.T("Off") + "##coloff", col < 0, new Vector2(Theme.Px(44), Theme.Px(32))) && col >= 0) { _settings.LastColor = -1; LoadCostume(ch, cos, frame: false); }
             Theme.HelpTip(Loc.T("No color (gray)"));
         }
 
@@ -867,8 +918,8 @@ public sealed partial class ViewerApp : IDisposable
         ImGui.SeparatorText(Loc.T("Physics"));
         bool on = _settings.Physics;
         if (ImGui.Checkbox(Loc.T("Hair / cloth / jiggle physics") + "##phys", ref on)) _settings.Physics = on;
-        ImGui.SameLine(ImGui.GetContentRegionMax().X - 64);
-        if (ImGui.Button(Loc.T("Reset") + "##physreset", new Vector2(64, 0))) _model.Skeleton.ResetPhysics();
+        ImGui.SameLine(ImGui.GetContentRegionMax().X - Theme.Px(64));
+        if (ImGui.Button(Loc.T("Reset") + "##physreset", new Vector2(Theme.Px(64), 0))) _model.Skeleton.ResetPhysics();
         ImGui.BeginDisabled(!on);
         float am = _settings.PhysicsAmount, gr = _settings.PhysicsGravityScale;
         Theme.Row(Loc.T("Swing amount"), LabelW);
@@ -883,7 +934,7 @@ public sealed partial class ViewerApp : IDisposable
 
     // ---------------------------------------------------------- Look tab
 
-    private const float LabelW = 130;
+    private static float LabelW => Theme.Px(130);
 
     private static readonly Vector4 ErrorColor = new(1f, 0.38f, 0.36f, 1f);
 
@@ -933,12 +984,12 @@ public sealed partial class ViewerApp : IDisposable
                     _settings.Save();
                 }
             }
-            ImGui.SetNextItemWidth(ImGui.GetContentRegionAvail().X - 96);
+            ImGui.SetNextItemWidth(ImGui.GetContentRegionAvail().X - Theme.Px(96));
             string path = _background.ImagePath;
             if (ImGui.InputText("##bgpath", ref path, 1024)) _background.ImagePath = path;
             if (ImGui.IsItemDeactivatedAfterEdit()) { _settings.BackgroundImage = path; _settings.Save(); }
             ImGui.SameLine();
-            if (ImGui.Button(Loc.T("Choose...") + "##bgchoose", new Vector2(88, 0)))
+            if (ImGui.Button(Loc.T("Choose...") + "##bgchoose", new Vector2(Theme.Px(88), 0)))
                 _bgPick = Dialogs.PickFile(Loc.T("Choose a background picture"), "Pictures|*.png;*.jpg;*.jpeg;*.bmp|All files|*.*");
 
             float brightness = _background.ImageBrightness;
@@ -1017,7 +1068,7 @@ public sealed partial class ViewerApp : IDisposable
             flow.Next();
             var sw = Swatches[i];
             var col = new Vector4(sw.Srgb, 1);
-            if (ImGui.ColorButton($"##sw{i}", col, ImGuiColorEditFlags.NoTooltip, new Vector2(70, 30))) _brush = _brush == i ? -1 : i;
+            if (ImGui.ColorButton($"##sw{i}", col, ImGuiColorEditFlags.NoTooltip, new Vector2(Theme.Px(70), Theme.Px(30)))) _brush = _brush == i ? -1 : i;
             if (_brush == i)
                 ImGui.GetWindowDrawList().AddRect(ImGui.GetItemRectMin() - new Vector2(2, 2), ImGui.GetItemRectMax() + new Vector2(2, 2), ImGui.GetColorU32(Theme.Accent), 4, ImDrawFlags.None, 3);
             Theme.HelpTip(Loc.T(sw.Name));
@@ -1306,6 +1357,20 @@ public sealed partial class ViewerApp : IDisposable
 
     private void DrawTools()
     {
+        ImGui.SeparatorText(Loc.T("Interface"));
+        int[] uiScales = [0, 100, 125, 150, 175, 200];
+        string[] uiScaleNames = [Loc.T("Auto"), "100%", "125%", "150%", "175%", "200%"];
+        int uiScaleIdx = Math.Max(0, Array.IndexOf(uiScales, _settings.UiScale));
+        Theme.Row(Loc.T("UI scale"), LabelW);
+        if (ImGui.Combo("##uiscale", ref uiScaleIdx, uiScaleNames, uiScaleNames.Length))
+        {
+            _settings.UiScale = uiScales[uiScaleIdx];
+            _settings.Save();
+            _pendingUiScale = Theme.ResolveScale(_settings.UiScale);
+        }
+        Theme.HelpTip(Loc.T("Bigger text and controls for high-resolution screens (4K). Applies immediately; Auto follows the screen height."));
+        ImGui.TextDisabled(Loc.F("Current: {0}%", MathF.Round(Theme.Scale * 100f)));
+        ImGui.Spacing();
         if (_folderPick is { IsCompleted: true } pick)
         {
             _folderPick = null;
