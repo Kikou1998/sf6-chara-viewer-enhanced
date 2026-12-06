@@ -772,7 +772,7 @@ public sealed partial class ViewerApp : IDisposable
         ImGui.SeparatorText(Loc.T("Costume"));
         if (_catalog.TryGetValue(ch, out var list))
         {
-            var cf = new Theme.Flow(52);
+            var cf = new Theme.Flow(Theme.Px(52));
             foreach (var c in list)
             {
                 cf.Next();
@@ -788,7 +788,7 @@ public sealed partial class ViewerApp : IDisposable
         else
         {
             int col = _settings.LastColor;
-            var kf = new Theme.Flow(44);
+            var kf = new Theme.Flow(Theme.Px(44));
             foreach (var c in _colors)
             {
                 kf.Next();
@@ -1063,7 +1063,7 @@ public sealed partial class ViewerApp : IDisposable
 
         // Swatches: pick one, then click parts (or "Paint all clothes")
         ImGui.SeparatorText(Loc.T("Brush"));
-        var flow = new Theme.Flow(70);
+        var flow = new Theme.Flow(Theme.Px(70));
         for (int i = 0; i < Swatches.Length; i++)
         {
             flow.Next();

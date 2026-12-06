@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.7.6 — 2026-12-07
+
+### Fixed
+
+- **Costume / color rows were cut off at high UI scales.** The wrapping width was a fixed 52 / 44 px while the
+  chips themselves scaled with the UI (104 / 88 px at 200%), so the rows ran past the panel edge and the last
+  costumes and colors could not be reached. The wrap width now follows the UI scale (also the Recolor swatches).
 ## 1.7.5 — 2026-12-07
 
 ### Removed
