@@ -12,7 +12,7 @@ namespace SF6Viewer.App.Rendering;
 /// the body's head bone when an animation moves it.
 /// Matrices use System.Numerics row-vector order: world = local * parentWorld, skin = inverseBind * world.
 /// </summary>
-public sealed class Skeleton
+public sealed partial class Skeleton
 {
     private readonly List<string> _names = [];
     private readonly List<int> _parents = [];
@@ -357,6 +357,38 @@ public sealed class Skeleton
             }
     }
 
+    /// <summary>
+    /// Capsules along limb bones, as thick as this mesh is there: the 35th percentile of how far the skinned vertices around
+    /// the middle of each segment sit from it (simulated bones' vertices left out).
+    /// </summary>
+    private List<Collider> LimbCapsules(Matrix4x4[] bindWorld, HashSet<int> exclude, (string a, string b)[] segments)
+    {
+        var list = new List<Collider>();
+        foreach (var (a, b) in segments)
+        {
+            if (!_byName.TryGetValue(a, out int ja) || !_byName.TryGetValue(b, out int jb)) continue;
+            var pa = bindWorld[ja].Translation; var pb = bindWorld[jb].Translation;
+            var ab = pb - pa;
+            var dists = new List<float>();
+            foreach (var (bone, samples) in _boneSamples)
+            {
+                if (exclude.Contains(bone)) continue;
+                foreach (var x in samples)
+                {
+                    float t = Vector3.Dot(x - pa, ab) / MathF.Max(ab.LengthSquared(), 1e-10f);
+                    if (t < 0.1f || t > 0.9f) continue;
+                    float d = Vector3.Distance(x, pa + ab * t);
+                    if (d < 0.2f) dists.Add(d);
+                }
+            }
+            if (dists.Count < 20) continue;
+            dists.Sort();
+            float r = dists[(int)(dists.Count * 0.35f)];
+            list.Add(new Collider(ja, jb, Vector3.Zero, Vector3.Zero, r, r * 0.85f, false));
+        }
+        return list;
+    }
+
     private static float DistToSegment(Vector3 p, Vector3 a, Vector3 b)
     {
         var ab = b - a;
@@ -506,6 +538,7 @@ public sealed class Skeleton
     private float[] _restLen = [];          // Havok particle: rest distance to its physics parent
     private int[] _physOrder = [];          // every bone at or below a simulated bone, parents first
     private int[] _tailChild = [];          // simulated bone → child whose position is the tail (-1: none)
+    private float[] _colRadiusRaw = [], _damp2 = [];
     private float[] _spring = [], _damp = [], _maxAngle = [], _colRadius = [], _jiggleRange = [], _jigSpring = [], _follow = [];
     private Vector3[] _gravity = [];        // m/s², already multiplied by the node's gravity coefficient
     private int[] _colSet = [];             // index into _colliders sets (-1: no collision)
@@ -517,7 +550,7 @@ public sealed class Skeleton
     private Vector3 _lastAnchor;
     private float _accum;
 
-    private readonly record struct Collider(int Joint, int Pair, Vector3 Pos, Vector3 PairPos, float R0, float R1, bool Sphere);
+    private readonly record struct Collider(int Joint, int Pair, Vector3 Pos, Vector3 PairPos, float R0, float R1, bool Sphere, Quaternion Rot = default);
 
     public int SpringCount { get; private set; }
     public bool UsesGameData { get; private set; }
@@ -530,7 +563,7 @@ public sealed class Skeleton
         _havok = new bool[n];
         _restLen = new float[n];
         _tailChild = Enumerable.Repeat(-1, n).ToArray();
-        _spring = new float[n]; _damp = new float[n]; _maxAngle = new float[n]; _colRadius = new float[n]; _jiggleRange = new float[n]; _jigSpring = new float[n]; _follow = new float[n];
+        _spring = new float[n]; _damp = new float[n]; _maxAngle = new float[n]; _colRadius = new float[n]; _jiggleRange = new float[n]; _jigSpring = new float[n]; _follow = new float[n]; _colRadiusRaw = new float[n]; _damp2 = new float[n];
         _gravity = new Vector3[n];
         _colSet = Enumerable.Repeat(-1, n).ToArray();
         _colliders.Clear();
@@ -562,7 +595,7 @@ public sealed class Skeleton
         UsesGameData = Chains.Count > 0;
         if (UsesGameData)
         {
-            foreach (var chain in Chains)
+            foreach (var chain in Chains.Distinct())   // parts may share one mod chain file
             {
                 var set = new List<Collider>();
                 foreach (var c in chain.Collisions)
@@ -571,7 +604,7 @@ public sealed class Skeleton
                     int pj = _byHash.TryGetValue(c.PairJointHash, out int x) ? x : j;
                     // Shape 1 sphere, 2 capsule (one radius; EndRadius holds the 0.1 editor default), 5 tapered capsule
                     float endR = c.Shape == 5 && c.EndRadius > 0 ? c.EndRadius : c.Radius;
-                    set.Add(new Collider(j, pj, c.Position, c.PairPosition, c.Radius, endR, c.Shape == 1));
+                    set.Add(new Collider(j, pj, c.Position, c.PairPosition, c.Radius, endR, c.Shape == 1, c.RotationOffset));
                 }
                 _colliders.Add(set);
                 int setIdx = _colliders.Count - 1;
@@ -615,6 +648,7 @@ public sealed class Skeleton
                         simulated[b] = true;
                         _tailChild[b] = bones[k + 1];
                         _damp[b] = Math.Clamp(st?.Damping ?? 0.1f, 0f, 1f);
+                        _damp2[b] = st?.SecondDamping ?? 0f;
                         _spring[b] = Math.Clamp(st?.SpringForce ?? 0f, 0f, 1f);
                         // motionForce (v52): below 1 the strand partly rides along with the body instead of lagging behind
                         float mf = st?.MotionForce ?? 0f;
@@ -623,6 +657,7 @@ public sealed class Skeleton
                         float lim = node.AngleLimitRad;
                         _maxAngle[b] = lim > 1e-4f ? MathF.Min(lim, MathF.PI) : MathF.PI;
                         _colRadius[b] = MathF.Min(g.Nodes[k + 1].CollisionRadius, 0.02f);   // 0.1 is the editor default; keep it small
+                        _colRadiusRaw[b] = g.Nodes[k + 1].CollisionRadius;
                         _colSet[b] = set.Count > 0 ? setIdx : -1;
                     }
                 }
@@ -693,6 +728,15 @@ public sealed class Skeleton
                 float r = dists[(int)(dists.Count * 0.6f)];
                 body.Add(new Collider(bones[k], bones[k + 1], Vector3.Zero, Vector3.Zero, r, r, false));
             }
+            // Swinging hair also meets the arms and legs (Mai's ponytail swept through them), measured on this mesh like the
+            // torso, and the body shapes the game's own physics files define for this costume
+            var simBones = _havokGroups.SelectMany(g => g.members).Concat(Enumerable.Range(0, n).Where(i => i < _cloth.Length && _cloth[i])).ToHashSet();
+            body.AddRange(LimbCapsules(bindWorld, simBones, [("L_UpperArm", "L_ForeArm"), ("L_ForeArm", "L_Hand"), ("R_UpperArm", "R_ForeArm"), ("R_ForeArm", "R_Hand"),
+                ("L_Thigh", "L_Knee"), ("L_Knee", "L_Foot"), ("R_Thigh", "R_Knee"), ("R_Knee", "R_Foot")]));
+            if (Tune.HavokGameColliders)
+                foreach (var set in _colliders.ToList())
+                    foreach (var c in set)
+                        if (!body.Any(x => x.Joint == c.Joint && x.Pair == c.Pair && x.Pos == c.Pos && x.PairPos == c.PairPos)) body.Add(c);
             if (body.Count > 0) { _colliders.Add(body); _havokColSet = _colliders.Count - 1; }
         }
         // Clothes collide with the legs (and the torso capsules above): legs as they are in this mesh
@@ -701,28 +745,8 @@ public sealed class Skeleton
         {
             var set = _havokColSet >= 0 ? new List<Collider>(_colliders[_havokColSet]) : [];
             var clothSet = Enumerable.Range(0, n).Where(i => _cloth[i]).ToHashSet();
-            foreach (var (a, b) in new[] { ("L_Thigh", "L_Knee"), ("L_Knee", "L_Foot"), ("R_Thigh", "R_Knee"), ("R_Knee", "R_Foot") })
-            {
-                if (!_byName.TryGetValue(a, out int ja) || !_byName.TryGetValue(b, out int jb)) continue;
-                var pa = bindWorld[ja].Translation; var pb = bindWorld[jb].Translation;
-                var dists = new List<float>();
-                foreach (var (bone, samples) in _boneSamples)
-                {
-                    if (clothSet.Contains(bone)) continue;
-                    foreach (var x in samples)
-                    {
-                        var ab = pb - pa;
-                        float t = Vector3.Dot(x - pa, ab) / MathF.Max(ab.LengthSquared(), 1e-10f);
-                        if (t < 0.1f || t > 0.9f) continue;
-                        float d = Vector3.Distance(x, pa + ab * t);
-                        if (d < 0.2f) dists.Add(d);
-                    }
-                }
-                if (dists.Count < 20) continue;
-                dists.Sort();
-                float r = dists[(int)(dists.Count * 0.35f)];
-                set.Add(new Collider(ja, jb, Vector3.Zero, Vector3.Zero, r, r * 0.85f, false));
-            }
+            foreach (var c in LimbCapsules(bindWorld, clothSet, [("L_Thigh", "L_Knee"), ("L_Knee", "L_Foot"), ("R_Thigh", "R_Knee"), ("R_Knee", "R_Foot")]))
+                if (!set.Contains(c)) set.Add(c);
             if (set.Count > 0) { _colliders.Add(set); _clothColSet = _colliders.Count - 1; }
         }
 
@@ -788,7 +812,7 @@ public sealed class Skeleton
                 if (reset) _tail[i] = _prevTail[i] = goal;
                 else
                 {
-                    var cn = _tail[i] + (_tail[i] - _prevTail[i]) * 0.88f + (goal - _tail[i]) * _clothPull[i]
+                    var cn = _tail[i] + (_tail[i] - _prevTail[i]) * Tune.ClothKeep + (goal - _tail[i]) * _clothPull[i]
                              + new Vector3(0, -9.8f, 0) * _clothGrav[i] * gravityScale * dt2;
                     var off = cn - goal;
                     float dev = _clothDev[i] * amount, ol = off.Length();
@@ -818,7 +842,7 @@ public sealed class Skeleton
                 if (reset) _tail[i] = _prevTail[i] = goal;
                 else
                 {
-                    var hn = _tail[i] + (_tail[i] - _prevTail[i]) * 0.85f + (goal - _tail[i]) * 0.006f + new Vector3(0, -9.8f, 0) * gravityScale * dt2;
+                    var hn = _tail[i] + (_tail[i] - _prevTail[i]) * Tune.HavokKeep + (goal - _tail[i]) * Tune.HavokPull + new Vector3(0, -9.8f, 0) * gravityScale * dt2;
                     if (_havokColSet >= 0) hn = Collide(hn, 0.03f, _colliders[_havokColSet]);
                     var d = hn - up;
                     float hdl = d.Length();
@@ -827,7 +851,7 @@ public sealed class Skeleton
                     // Stay within a cone around the rigid direction, so a strand can't fall through the body
                     var rigidDir = goal - animated[p].Translation;
                     var hq = FromTo(rigidDir, hn - up);
-                    float ha = 2f * MathF.Acos(Math.Clamp(hq.W, -1f, 1f)), hmax = MathF.Min(HavokMaxAngle * amount, MathF.PI);
+                    float ha = 2f * MathF.Acos(Math.Clamp(hq.W, -1f, 1f)), hmax = MathF.Min(Tune.HavokMax * MathF.PI / 180f * amount, MathF.PI);
                     if (ha > hmax && ha > 1e-5f)
                     {
                         hq = Quaternion.Slerp(Quaternion.Identity, hq, hmax / ha);
@@ -866,7 +890,7 @@ public sealed class Skeleton
             if (reset || len < 1e-6f) { _tail[i] = _prevTail[i] = _prevTarget[i] = target; continue; }
 
             // Ride along with the body: shift the point and its history together, so this adds no speed
-            float follow = _follow[i] + (1f - _follow[i]) * Math.Clamp(1f - amount, 0f, 1f);
+            float follow = MathF.Max(_follow[i] + (1f - _follow[i]) * Math.Clamp(1f - amount, 0f, 1f), Tune.Carry);
             var carried = (target - _prevTarget[i]) * follow;
             _prevTarget[i] = target;
             _tail[i] += carried; _prevTail[i] += carried;
@@ -876,26 +900,38 @@ public sealed class Skeleton
             // braids can still hang.
             var animDir = animated[c].Translation - animated[i].Translation;
             var rest = animDir.LengthSquared() > 1e-12f ? head + Vector3.Normalize(animDir) * len : target;
-            var tail = _tail[i] + (_tail[i] - _prevTail[i]) * (1f - _damp[i]) + (rest - _tail[i]) * _spring[i] + _gravity[i] * gravityScale * dt2;
-            if (_colSet[i] >= 0) tail = Collide(tail, _colRadius[i], _colliders[_colSet[i]]);
+            var tune = Tune;
+            // RestBlend 1: the spring pulls toward the shape the strand has relative to its (simulated) parent instead
+            if (tune.RestBlend > 0) rest = Vector3.Lerp(rest, target, tune.RestBlend);
+            float damp = Math.Clamp(_damp[i] * tune.DampScale + tune.DampAdd + _damp2[i] * tune.SecondDampW, 0f, 1f);
+            float spring = Math.Clamp(_spring[i] * tune.SpringScale + tune.SpringAdd, 0f, 1f);
+            float colR = tune.ColRadiusCap < 0 ? _colRadiusRaw[i] : MathF.Min(_colRadiusRaw[i], tune.ColRadiusCap);
+            var tail = _tail[i] + (_tail[i] - _prevTail[i]) * (1f - damp) + (rest - _tail[i]) * spring + _gravity[i] * gravityScale * tune.GravScale * dt2;
+            if (_colSet[i] >= 0 && tune.ColScale > 0) tail = Collide(tail, colR, _colliders[_colSet[i]], tune.ColScale);
             var dir = tail - head;
             float dl = dir.Length();
             tail = dl > 1e-6f ? head + dir * (len / dl) : target;
-            var q = FromTo(target - head, tail - head);
-            float angle = 2f * MathF.Acos(Math.Clamp(q.W, -1f, 1f));
-            float max = MathF.Min(_maxAngle[i] * amount, MathF.PI);
+            // Angle limit: around the parent's (simulated) direction, or around the animated direction
+            var limRef = tune.LimitToAnimated && animDir.LengthSquared() > 1e-12f ? Vector3.Normalize(animDir) * len : target - head;
+            var lq = FromTo(limRef, tail - head);
+            float angle = 2f * MathF.Acos(Math.Clamp(lq.W, -1f, 1f));
+            float max = MathF.Min(_maxAngle[i] * amount * tune.LimitScale, MathF.PI);
             if (angle > max && angle > 1e-5f)
+                tail = head + Vector3.Transform(limRef, Quaternion.Slerp(Quaternion.Identity, lq, max / angle));
+            if (tune.CollideAfter && _colSet[i] >= 0 && tune.ColScale > 0)
             {
-                q = Quaternion.Slerp(Quaternion.Identity, q, max / angle);
-                tail = head + Vector3.Transform(target - head, q);
+                tail = Collide(tail, colR, _colliders[_colSet[i]], tune.ColScale);
+                var d2 = tail - head; float l2 = d2.Length();
+                if (l2 > 1e-6f) tail = head + d2 * (len / l2);
             }
+            var q = FromTo(target - head, tail - head);
             _prevTail[i] = _tail[i];
             _tail[i] = tail;
             World[i] = World[i] * Matrix4x4.CreateTranslation(-head) * Matrix4x4.CreateFromQuaternion(q) * Matrix4x4.CreateTranslation(head);
         }
     }
 
-    private Vector3 Collide(Vector3 p, float radius, List<Collider> set)
+    private Vector3 Collide(Vector3 p, float radius, List<Collider> set, float scale = 1f)
     {
         foreach (var c in set)
         {
@@ -911,7 +947,7 @@ public sealed class Skeleton
                 r = c.R0 + (c.R1 - c.R0) * t;
             }
             var d = p - closest;
-            float dist = d.Length(), min = r + radius;
+            float dist = d.Length(), min = r * scale + radius;
             if (dist < min && dist > 1e-6f) p = closest + d * (min / dist);
         }
         return p;

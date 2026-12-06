@@ -46,6 +46,11 @@ public sealed partial class ViewerApp : IDisposable
     private readonly Stopwatch _clock = Stopwatch.StartNew();
     private double _lastFrameTime;
 
+    // Crash guard: what the last run was loading when it died (see CrashGuard), and frames left before this load counts as fine
+    private string[]? _previousCrash;
+    private int _guardFrames;
+    private bool _physicsBroken;   // the physics of this model threw; stays off until the next load
+
     // Texture test
     private string _texPathInput;
     private uint _texHandle;
@@ -129,6 +134,7 @@ public sealed partial class ViewerApp : IDisposable
         _manualMeshInput = _settings.LastManualMesh;
         if (!GameLocator.IsGameRoot(_settings.GameRoot) && GameLocator.FindSf6() is { } found)
             _settings.GameRoot = found;   // first launch or wrong path: find the game automatically through Steam
+        _previousCrash = CrashGuard.TakePreviousCrash();
         if (GameLocator.IsGameRoot(_settings.GameRoot)) OpenGame();
     }
 
@@ -152,13 +158,16 @@ public sealed partial class ViewerApp : IDisposable
         {
             var keys = PakKeys.TryLoad(Path.Combine(AppContext.BaseDirectory, "pak_keys.json"));
             _vfs = GameFileSystem.Open(_settings.GameRoot, keys);
+            _vfs.ModFileRead = CrashGuard.NoteModFile;
             if (Environment.GetEnvironmentVariable("SF6_OVERLAY") is { } ovl) _vfs.SetOverlay(ovl.Split(';'));   // tests: an exported mod, as if installed
             if (EditorMode && Environment.GetEnvironmentVariable("SF6_IMPORT") is { } imp) { _catalog = CostumeScanner.Scan(_vfs); Import(imp); return; }   // tests
             _catalog = CostumeScanner.Scan(_vfs);
             _status = Loc.F("Loaded {0} paks, found {1} characters", _vfs.Paks.Count, _catalog.Count);
             _settings.Save();
 
-            if (_catalog.TryGetValue(_settings.LastCharacter, out var costumes))
+            // The last run died showing the last costume: don't open it again by itself (the notice offers it)
+            if (_previousCrash is not null) _status = Loc.T("The viewer closed unexpectedly last time. See the notice.");
+            else if (_catalog.TryGetValue(_settings.LastCharacter, out var costumes))
                 LoadCostume(_settings.LastCharacter, costumes.Contains(_settings.LastCostume) ? _settings.LastCostume : costumes[0], frame: true);
         }
         catch (Exception ex) { _vfs = null; _status = Loc.F("Failed to open: {0}", ex.Message); }
@@ -204,6 +213,10 @@ public sealed partial class ViewerApp : IDisposable
         var gpuKeys = _model.TextureKeys.ToHashSet();
         _frameOnLoad = frame;
         _loadTimer.Restart();
+        CrashGuard.BeginLoad(_source == Source.Costume
+            ? $"{Loc.FighterEnglish(_settings.LastCharacter)} (esf{_settings.LastCharacter:000}) costume {_settings.LastCostume:000} color {_settings.LastColor}"
+            : parts[0].MeshPath);
+        _guardFrames = 0;
         _loading = Task.Run(() => ModelLoader.Load(vfs, parts, gpuKeys, presetPath));
         _settings.Save();
     }
@@ -217,7 +230,24 @@ public sealed partial class ViewerApp : IDisposable
         if (task.IsCompletedSuccessfully)
         {
             var m = task.Result;
-            _model.Apply(m, _settings.MaxTextureSize);
+            // tests: SF6_GUARD_TEST=hard dies like a native crash, =throw like an unhandled exception, =apply fails the upload
+            switch (Environment.GetEnvironmentVariable("SF6_GUARD_TEST"))
+            {
+                case "hard": Environment.FailFast("guard test");  break;
+                case "throw": throw new InvalidOperationException("guard test");
+            }
+            try { if (Environment.GetEnvironmentVariable("SF6_GUARD_TEST") == "apply") throw new InvalidDataException("guard test"); _model.Apply(m, _settings.MaxTextureSize); }
+            catch (Exception ex)
+            {
+                // A broken mod file got past the loader: show nothing rather than crash
+                _model.Clear();
+                _status = LoadFailedText(ex);
+                CrashGuard.EndLoad();
+                if (_reloadQueued) { _reloadQueued = false; Reload(); }
+                return;
+            }
+            _physicsBroken = false;
+            _guardFrames = 120;   // the first two seconds on screen still count as loading
             _warnings = m.Warnings;
             _errors = m.Errors;
             if (m.Parts.Count > 0) (_boundsMin, _boundsMax) = (m.BoundsMin, m.BoundsMax);
@@ -228,10 +258,21 @@ public sealed partial class ViewerApp : IDisposable
         }
         else
         {
-            _status = Loc.F("Load failed: {0}", task.Exception?.GetBaseException().Message ?? "");
+            _status = LoadFailedText(task.Exception?.GetBaseException());
+            CrashGuard.EndLoad();
         }
 
         if (_reloadQueued) { _reloadQueued = false; Reload(); }
+    }
+
+    /// <summary>"Load failed" plus the mod files the costume read, which hold the likely culprit.</summary>
+    private static string LoadFailedText(Exception? ex)
+    {
+        var text = Loc.F("Load failed: {0}", ex?.Message ?? "");
+        var mods = CrashGuard.ModFiles;
+        if (mods.Count > 0) text += "\n" + Loc.T("Mod files in this costume:") + "\n" + string.Join("\n", mods.Take(6))
+                                    + (mods.Count > 6 ? "\n" + Loc.F("...and {0} more", mods.Count - 6) : "");
+        return text;
     }
 
     /// <summary>F5 / Reload button. Keeps the camera, selection, and part visibility; only changed files are re-read.</summary>
@@ -292,8 +333,18 @@ public sealed partial class ViewerApp : IDisposable
         _model.Suppressed = _settings.StrictMode && !PetMode && _errors.Count > 0 && _loading is null;
         if (Pet is not null) Pet.Update(dt, _model.Skeleton);
         else _anim.Update(dt, _model.Skeleton);
-        if (_settings.Physics) _model.Skeleton.Simulate(dt, _settings.PhysicsAmount, _settings.PhysicsGravityScale);
+        if (_settings.Physics && !_physicsBroken)
+        {
+            try { _model.Skeleton.Simulate(dt, _settings.PhysicsAmount, _settings.PhysicsGravityScale); }
+            catch (Exception ex)
+            {
+                _physicsBroken = true;   // likely a broken chain file in a mod; the model stays, without physics
+                try { _model.Skeleton.ResetPhysics(); } catch (Exception) { }
+                _status = Loc.F("Physics stopped: {0}", ex.Message);
+            }
+        }
         else _model.Skeleton.ResetPhysics();
+        if (_guardFrames > 0 && --_guardFrames == 0) CrashGuard.EndLoad();
 
         float aspect = fbHeight > 0 ? fbWidth / (float)fbHeight : 1f;
         var proj = Camera.Projection(aspect);
@@ -395,6 +446,43 @@ public sealed partial class ViewerApp : IDisposable
 
         DrawViewportOverlay(panelW);
         if (!EditorMode) Updater.DrawPrompt(_settings);
+        DrawCrashNotice();
+    }
+
+    /// <summary>The last run died while showing a costume: name it and its mod files, and offer to open it anyway.</summary>
+    private void DrawCrashNotice()
+    {
+        if (_previousCrash is not { } lines) return;
+        var io = ImGui.GetIO();
+        ImGui.SetNextWindowPos(io.DisplaySize * 0.5f, ImGuiCond.Appearing, new Vector2(0.5f, 0.5f));
+        ImGui.SetNextWindowSize(new Vector2(MathF.Min(640, io.DisplaySize.X - 40), MathF.Min(440, io.DisplaySize.Y - 40)), ImGuiCond.Appearing);
+        bool open = true;
+        if (ImGui.Begin(Loc.T("The viewer closed unexpectedly") + "##crash", ref open, ImGuiWindowFlags.NoCollapse | ImGuiWindowFlags.NoSavedSettings))
+        {
+            ImGui.TextWrapped(Loc.F("Last time it closed while showing {0}.", lines[0]));
+            ImGui.Spacing();
+            ImGui.TextWrapped(lines.Length > 1
+                ? Loc.T("This costume reads these files from mods. One of them is most likely broken; disable its mod in Fluffy Mod Manager and try again:")
+                : Loc.T("This costume reads no mod files, so the cause is probably not a mod."));
+            float buttonsH = ImGui.GetFrameHeightWithSpacing() * 2;
+            ImGui.BeginChild("##crashfiles", new Vector2(0, -buttonsH), ImGuiChildFlags.Border, ImGuiWindowFlags.HorizontalScrollbar);
+            foreach (var f in lines.Skip(1)) ImGui.TextUnformatted(f);
+            ImGui.EndChild();
+            if (File.Exists(CrashGuard.LogPath)) ImGui.TextDisabled(Loc.F("Details: {0}", CrashGuard.LogPath));
+            else ImGui.Spacing();
+            if (ImGui.Button(Loc.T("Copy list") + "##crashcopy")) ImGui.SetClipboardText(string.Join("\r\n", lines));
+            ImGui.SameLine();
+            if (ImGui.Button(Loc.T("Open it anyway") + "##crashopen"))
+            {
+                _previousCrash = null;
+                if (_vfs is not null && _catalog.TryGetValue(_settings.LastCharacter, out var costumes))
+                    LoadCostume(_settings.LastCharacter, costumes.Contains(_settings.LastCostume) ? _settings.LastCostume : costumes[0], frame: true);
+            }
+            ImGui.SameLine();
+            if (ImGui.Button(Loc.T("OK") + "##crashok")) open = false;
+        }
+        ImGui.End();
+        if (!open) _previousCrash = null;
     }
 
     private const float PetCardHeight = 80;
@@ -788,6 +876,7 @@ public sealed partial class ViewerApp : IDisposable
                 if (ImGui.IsItemHovered()) hover = key;
                 ImGui.SameLine();
                 string tag = mat.Skin ? Loc.T("(skin)") : mat.Eye ? Loc.T("(eye)") : mat.SoftAlpha ? Loc.T("(hair)") : "";
+                if (mat.AlbedoBaked || mat.AtosBaked) tag += " " + Loc.T("(exported)");
                 if (ImGui.Selectable($"{mat.Name} {tag}##sel", _selectedMat == key))
                 {
                     if (_brush >= 0)
@@ -798,8 +887,18 @@ public sealed partial class ViewerApp : IDisposable
                     _selectedMat = _selectedMat == key && _brush < 0 ? null : key;
                 }
                 if (ImGui.IsItemHovered()) hover = key;
+                if ((mat.AlbedoBaked || mat.AtosBaked) && e is { Enabled: true })
+                    Theme.HelpTip(Loc.T("This material comes from a mod exported by this program: its recolor is already in the texture, so it isn't applied a second time. To change it, turn that mod off (or remove the import) and edit the original."));
 
                 if (_selectedMat == key && e is not null) DrawEditDetails(e);
+                else if (_selectedMat == key)
+                {
+                    // Not recolored: only the opacity, which keeps the colors as they are (strength 0)
+                    ImGui.Indent(28);
+                    if (DrawOpacity(1f) is float op) { edits[key] = new MaterialEdit { Amount = 0, Opacity = op }; _edits.MarkChanged(); }
+                    ImGui.Unindent(28);
+                    ImGui.Spacing();
+                }
                 ImGui.PopID();
             }
         }
@@ -907,9 +1006,27 @@ public sealed partial class ViewerApp : IDisposable
             if (ImGui.SliderFloat("##glossv", ref g, 0, 1, "%.2f")) { e.Gloss = g; changed = true; }
         }
         if (metal) ImGui.TextDisabled(Loc.T("In game, metal mirrors the stage, so it looks brighter and shinier than here"));
+        if (DrawOpacity(e.Opacity) is float op) { e.Opacity = op; changed = true; }
         if (changed) _edits.MarkChanged();
         ImGui.Unindent(28);
         ImGui.Spacing();
+    }
+
+    /// <summary>The opacity slider of a material (100% = as it is, 0% = invisible); the new value when it was moved</summary>
+    private static float? DrawOpacity(float opacity)
+    {
+        float pct = opacity * 100;
+        float? result = null;
+        ImGui.SetNextItemWidth(-1);
+        if (ImGui.SliderFloat("##opacity", ref pct, 0, 100, Loc.T("Opacity") + " %.0f%%")) result = Math.Clamp(pct / 100, 0, 1);
+        Theme.HelpTip(Loc.T("100% = as it is, 0% = invisible (hides the part). In between, the game shows it as a fine dither pattern, like see-through cloth. Strength 0 keeps the colors as they are."));
+        float bw = (ImGui.GetContentRegionAvail().X - 8) / 3;
+        if (ImGui.Button(Loc.T("Invisible") + "##op0", new Vector2(bw, 0))) result = 0;
+        ImGui.SameLine();
+        if (ImGui.Button("50%##op50", new Vector2(bw, 0))) result = 0.5f;
+        ImGui.SameLine();
+        if (ImGui.Button("100%##op100", new Vector2(-1, 0))) result = 1;
+        return result;
     }
 
     private void DrawLook()

@@ -45,8 +45,22 @@ public sealed class MaterialEdit
     /// <summary>Skin settings: the skin materials' Sweat_Rate (0..1)</summary>
     public float Sweat { get; set; }
 
+    /// <summary>0 = invisible, 1 = as the material is. Exported as the material's alpha test and its alpha map (ATOS red),
+    /// which the game dithers, as it does for hair</summary>
+    public float Opacity { get; set; } = 1;
+
+    /// <summary>Whether the color map is painted (a material edit can change only the opacity: strength 0, no metal)</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool ChangesColor => Amount > 0.001f || Metallic is not null;
+
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool ChangesOpacity => Opacity < 0.999f;
+
+    // Not saved: R, G, B are. (Saved, the Vector3 came out as {} and loading it back set the color to black.)
+    [System.Text.Json.Serialization.JsonIgnore]
     public Vector3 Srgb { get => new(R, G, B); set { R = value.X; G = value.Y; B = value.Z; } }
 
+    [System.Text.Json.Serialization.JsonIgnore]
     public Vector3 Linear
     {
         get

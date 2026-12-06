@@ -42,6 +42,13 @@ public static class GpuTexture
         {
             var mip = tex.Images[0][m];
             var data = tex.GetMipData(0, m);
+            // A mod texture with less data than its size says would make the driver read past the array, and that
+            // kills the program without any error: keep the mips that are complete and stop there
+            if (data.Length < UploadBytes(tex.Format, compressed, mip.Width, mip.Height))
+            {
+                if (levels == 0) { gl.DeleteTexture(handle); throw new InvalidDataException($"texture data too short ({data.Length} bytes for {mip.Width}x{mip.Height} {tex.Format})"); }
+                break;
+            }
             fixed (byte* p = data)
             {
                 if (compressed != 0)
@@ -76,9 +83,20 @@ public static class GpuTexture
         return handle;
     }
 
+    /// <summary>Bytes the GL upload of one mip reads (uncompressed formats other than the listed ones go up as RGBA8).</summary>
+    private static long UploadBytes(DxgiFormat f, int compressed, int w, int h)
+    {
+        if (w <= 0 || h <= 0) return long.MaxValue;
+        if (compressed != 0) { var (rowBytes, rows) = f.TightLayout(w, h); return (long)rowBytes * rows; }
+        int bpp = f switch { DxgiFormat.R8_UNORM => 1, DxgiFormat.R8G8_UNORM => 2, _ => 4 };
+        return (long)w * h * bpp;
+    }
+
     /// <summary>Uploads already-decoded RGBA8 and has the GPU generate mipmaps (for single-mip textures).</summary>
     public static unsafe uint UploadRgbaWithMips(GL gl, int width, int height, byte[] rgba, bool srgb)
     {
+        if (width <= 0 || height <= 0 || rgba.Length < (long)width * height * 4)
+            throw new InvalidDataException($"texture data too short ({rgba.Length} bytes for {width}x{height})");
         uint handle = gl.GenTexture();
         gl.BindTexture(TextureTarget.Texture2D, handle);
         gl.PixelStore(PixelStoreParameter.UnpackAlignment, 1);

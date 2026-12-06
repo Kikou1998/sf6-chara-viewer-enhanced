@@ -36,7 +36,7 @@ public sealed unsafe class ModelRenderer : IDisposable
     private readonly int _uVp, _uLightDir, _uAmbient, _uCamPos, _uAlphaTest, _uAlphaRef, _uUseNormalMap, _uMode, _uHasAlbedo;
     private readonly int _uTint, _uHasTint, _uWholeTint, _uSoftAlpha, _uSkinned, _uSurface, _uMetal, _uSpecular, _uRoughScale, _uSkin, _uRoughMul, _uEye, _uSkinBump, _uBaseColor, _uSpecMul, _uCmaskUv1, _uTintLayers;
     private readonly int _uShadows, _uHdr, _uShadowPass, _uLightVP;
-    private readonly int _uEditMode, _uEditColor, _uEditAmount, _uEditBright, _uHighlight;
+    private readonly int _uEditMode, _uEditColor, _uEditAmount, _uEditBright, _uHighlight, _uOpacity;
     private uint _shadowFbo, _shadowTex;
     private int _shadowSize;
     private float[] _paletteScratch = [];
@@ -123,6 +123,7 @@ public sealed unsafe class ModelRenderer : IDisposable
             uniform vec3 uEditColor;      // linear; hue mode: (turns, saturation, 0)
             uniform float uEditAmount, uEditBright;
             uniform bool uHighlight;
+            uniform float uOpacity;       // Recolor tab: see-through (1 = as the material is); the game dithers it like alpha test
             out vec4 o;
 
             // Key-light shadow with a soft 5x5 filter
@@ -205,8 +206,9 @@ public sealed unsafe class ModelRenderer : IDisposable
                     alpha = uSoftAlpha ? clamp(a * 4.0 - 0.1, 0.0, 1.0) : mix(sharp, a, partial);   // hair: strands read nearly opaque, as in game
                     if (uSurface == 1) alpha = a;                       // sheer: opacity straight from the map
                     if (uSurface == 2) alpha = min(a, 1.0) * 0.45;      // glass: mostly clear
-                    if (alpha <= 0.01 || (uShadowPass && alpha < 0.5)) discard;
                 }
+                alpha *= uOpacity;
+                if ((uAlphaTest || uOpacity < 1.0) && (alpha <= 0.01 || (uShadowPass && alpha < 0.5))) discard;
                 if (uShadowPass) { o = vec4(1.0); return; }
 
                 vec3 V = normalize(uCamPos - vPos);
@@ -328,6 +330,7 @@ public sealed unsafe class ModelRenderer : IDisposable
         _uEditAmount = gl.GetUniformLocation(_prog, "uEditAmount");
         _uEditBright = gl.GetUniformLocation(_prog, "uEditBright");
         _uHighlight = gl.GetUniformLocation(_prog, "uHighlight");
+        _uOpacity = gl.GetUniformLocation(_prog, "uOpacity");
         gl.UseProgram(_prog);
         gl.Uniform1(gl.GetUniformLocation(_prog, "uAlbedo"), 0);
         gl.Uniform1(gl.GetUniformLocation(_prog, "uNormal"), 1);
@@ -343,9 +346,20 @@ public sealed unsafe class ModelRenderer : IDisposable
     {
         foreach (var (key, t) in model.NewTextures)
             if (!_textures.ContainsKey(key))
-                _textures[key] = t.Rgba is not null
-                    ? GpuTexture.UploadRgbaWithMips(_gl, t.Tex.Width, t.Tex.Height, t.Rgba, t.Tex.Format.IsSrgb())
-                    : GpuTexture.Upload(_gl, t.Tex, maxTextureSize);
+            {
+                try
+                {
+                    _textures[key] = t.Rgba is not null
+                        ? GpuTexture.UploadRgbaWithMips(_gl, t.Tex.Width, t.Tex.Height, t.Rgba, t.Tex.Format.IsSrgb())
+                        : GpuTexture.Upload(_gl, t.Tex, maxTextureSize);
+                }
+                catch (InvalidDataException ex)
+                {
+                    // A broken texture in a mod: grey instead, and say which file
+                    _textures[key] = GpuTexture.Solid(_gl, 128, 128, 128, 255);
+                    model.Warnings.Add($"{key}: {ex.Message}");
+                }
+            }
 
         var oldVisibility = Parts.ToDictionary(p => p.Label, p => p.Visible);
         var oldHidden = Parts.ToDictionary(p => p.Label + "|" + string.Join(",", p.Groups), p => p.HiddenGroups);
@@ -647,6 +661,9 @@ public sealed unsafe class ModelRenderer : IDisposable
                 _gl.Uniform1(_uSurface, (int)mat.Surface);
                 string editKey = MaterialEditStore.MaterialKey(part.Label, mat.Name);
                 var edit = Edits is not null && Edits.TryGetValue(editKey, out var ed) && ed.Enabled ? ed : null;
+                // A loaded export of ours has the edit in its textures already: applying it again would double it
+                float opacity = edit is null || mat.AtosBaked ? 1 : Math.Clamp(edit.Opacity, 0, 1);
+                if (mat.AlbedoBaked) edit = null;
                 _gl.Uniform1(_uEditMode, edit is null ? -1 : (int)edit.Mode);
                 if (edit is not null)
                 {
@@ -670,8 +687,9 @@ public sealed unsafe class ModelRenderer : IDisposable
                 _gl.Uniform3(_uBaseColor, bc.X, bc.Y, bc.Z);
                 _gl.Uniform1(_uSpecMul, mat.SpecMul);
                 _gl.Uniform1(_uAlphaTest, alphaTest ? 1 : 0);
+                _gl.Uniform1(_uOpacity, wireframe ? 1 : opacity);
                 if (shadowPass && mat.Surface == SurfaceKind.Glass) continue;   // clear glass casts no shadow
-                if (alphaTest && !shadowPass) _gl.Enable(EnableCap.SampleAlphaToCoverage); else _gl.Disable(EnableCap.SampleAlphaToCoverage);
+                if ((alphaTest || opacity < 1 && !wireframe) && !shadowPass) _gl.Enable(EnableCap.SampleAlphaToCoverage); else _gl.Disable(EnableCap.SampleAlphaToCoverage);
                 _gl.Uniform1(_uAlphaRef, mat.AlphaRef);
                 _gl.Uniform1(_uSoftAlpha, mat.SoftAlpha ? 1 : 0);
                 _gl.DrawElements(PrimitiveType.Triangles, (uint)count, DrawElementsType.UnsignedInt, (void*)(start * 4L));

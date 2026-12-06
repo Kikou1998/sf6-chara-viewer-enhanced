@@ -15,7 +15,7 @@ namespace SF6Viewer.App.Rendering;
 public sealed record CpuMaterial(string Name, string? AlbedoKey, string? NormalKey, string? AtosKey, bool TwoSided, bool AlphaTest, float AlphaRef,
     bool Hidden = false, string? CmaskKey = null, string? Cmask2Key = null, Vector4[]? Tint = null, bool WholeTint = false, bool SoftAlpha = false,
     SurfaceKind Surface = SurfaceKind.Opaque, float Metallic = 0, bool Skin = false, float RoughnessMul = 1, bool Eye = false, Vector3? BaseColor = null, float SpecMul = 1, bool CmaskUv1 = false, bool TintLayers = false,
-    float? Detail = null, float SkinRoughnessProp = 1, float SkinSweat = 0);
+    float? Detail = null, float SkinRoughnessProp = 1, float SkinSweat = 0, bool AlbedoBaked = false, bool AtosBaked = false);
 
 /// <summary>Sheer = see-through cloth (ATOS red is opacity); Glass = mostly clear and glossy.</summary>
 public enum SurfaceKind { Opaque = 0, Sheer = 1, Glass = 2 }
@@ -190,6 +190,7 @@ public static class ModelLoader
             if (headSlots is not null && headSlots[0].Enabled) headSkin = headSlots[0];   // a disabled head slot 0 may be unused (A.K.I.: bright red)
         }
 
+        var chainCache = new Dictionary<string, ChainFile>(StringComparer.OrdinalIgnoreCase);   // a mod chain file shared by parts is one object
         foreach (var part in parts)
         {
             try
@@ -309,7 +310,10 @@ public static class ModelLoader
                         Surface: surface, Metallic: metallic, Skin: isSkin,
                         RoughnessMul: SkinRoughnessMul(detail, skinRough, sweat), Detail: detail, SkinRoughnessProp: skinRough, SkinSweat: sweat, Eye: Has("Character_Eye"), BaseColor: BaseColorOf(m), SpecMul: HairSpecular(m),
                         CmaskUv1: m.Properties.TryGetValue("CustomizeColor_UseSecondaryUV", out var su) && su.Length > 0 && su[0] > 0.5f,
-                        TintLayers: m.Properties.TryGetValue("CustomizeColor_BlendSwitch", out var bs) && bs.Length > 0 && bs[0] < 0.5f));
+                        TintLayers: m.Properties.TryGetValue("CustomizeColor_BlendSwitch", out var bs) && bs.Length > 0 && bs[0] < 0.5f,
+                        // Textures of a loaded export of ours: its color / opacity edits are in them already
+                        AlbedoBaked: m.FindTexture(AlbedoTypes) is { } ab && Editing.RecolorExporter.Baked(ab),
+                        AtosBaked: m.FindTexture(AtosTypes) is { } at && Editing.RecolorExporter.Baked(at)));
                 }
 
                 // Physics: "<mesh name>_chain.chain.52" next to the mesh, or one folder up
@@ -319,12 +323,55 @@ public static class ModelLoader
                 if (dot > 0)
                 {
                     string stem = meshPath[..dot], dir = Path.GetDirectoryName(stem)!.Replace('\\', '/'), name = Path.GetFileName(stem);
-                    foreach (var cand in new[] { $"{dir}/{name}_chain.chain.52", $"{Path.GetDirectoryName(dir)!.Replace('\\', '/')}/{name}_chain.chain.52" })
+                    string up = Path.GetDirectoryName(dir)!.Replace('\\', '/');
+                    foreach (var cand in new[] { $"{dir}/{name}_chain.chain.52", $"{up}/{name}_chain.chain.52" })
                     {
                         if (vfs.ReadFile(cand) is not { } cb) continue;
                         try { chain = ChainFile.Read(cb); chainPath = cand; }
                         catch (Exception ex) { model.Fatal($"{part.Label}: physics file: {ex.Message}"); }
                         break;
+                    }
+                    // A mod may ship its physics under another name, which the game finds through the mod's .user file
+                    // (Ingrid 005 "Adina": adina7_005_01_chain.chain.52). A mod chain file in the same folders that drives
+                    // more of this mesh's bones wins.
+                    var boneNames = mesh.Bones.Select(b => b.Name).ToHashSet(StringComparer.Ordinal);
+                    int Covered(ChainFile c) => c.Groups.Count(g => boneNames.Contains(g.TerminateNodeName));
+                    int best = chain is null ? 0 : Covered(chain);
+                    foreach (var cand in vfs.ListModFiles(dir, ".chain.52").Concat(vfs.ListModFiles(up, ".chain.52")))
+                    {
+                        if (string.Equals(cand, chainPath, StringComparison.OrdinalIgnoreCase)) continue;
+                        try
+                        {
+                            if (!chainCache.TryGetValue(cand, out var c)) chainCache[cand] = c = ChainFile.Read(vfs.ReadFile(cand)!);
+                            int n = Covered(c);
+                            if (n > best) { best = n; chain = c; chainPath = cand; }
+                        }
+                        catch (Exception) { }   // not a readable chain file: keep looking
+                    }
+                    // Still nothing for a mesh with physics bones (a mod hair rigged like a stock hair of another outfit, whose
+                    // .user points at that outfit's chain): the same part's chain from the fighter's other costumes that drives
+                    // the most of its bones
+                    if (best == 0 && boneNames.Any(b => b.Contains("_CH", StringComparison.Ordinal))
+                        && System.Text.RegularExpressions.Regex.Match(name, @"^esf(\d{3})_\d{3}_(\d{2})$") is { Success: true } pm)
+                    {
+                        string fighter = pm.Groups[1].Value, partNo = pm.Groups[2].Value;
+                        for (int co = 0; co < 100; co++)
+                        {
+                            string baseDir = $"natives/stm/product/model/esf/esf{fighter}/{co:000}";
+                            string other = $"esf{fighter}_{co:000}_{partNo}_chain.chain.52";
+                            foreach (var cand in new[] { $"{baseDir}/{partNo}/{other}", $"{baseDir}/{other}" })
+                            {
+                                if (string.Equals(cand, chainPath, StringComparison.OrdinalIgnoreCase) || !vfs.Exists(cand)) continue;
+                                try
+                                {
+                                    if (!chainCache.TryGetValue(cand, out var c)) chainCache[cand] = c = ChainFile.Read(vfs.ReadFile(cand)!);
+                                    int n = Covered(c);
+                                    if (n > best) { best = n; chain = c; chainPath = cand; }
+                                }
+                                catch (Exception) { }
+                            }
+                        }
+                        if (chain is not null && best > 0) model.Warnings.Add($"{part.Label}: no physics file of its own; using {Path.GetFileName(chainPath)}");
                     }
                 }
                 model.Parts.Add(new CpuPart { Label = part.Label, MeshPath = part.MeshPath, Location = part.Location, Mesh = mesh, Materials = mats, Chain = chain, ChainPath = chainPath, MdfPath = hasMdf ? mdfPath : null });

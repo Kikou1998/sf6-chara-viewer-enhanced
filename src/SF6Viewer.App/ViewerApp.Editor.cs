@@ -33,6 +33,8 @@ public sealed partial class ViewerApp
     private Task<string?>? _exportDirPick;
     private bool _includeImported = true;
     private int _exportFormat;          // ExportFormat: 0 auto, 1 folder, 2 pak
+    private int _exportSlot = -1;       // costume slot the mod replaces; -1 = the costume's own
+    private int _exportSlotFor = -1;    // character * 1000 + costume the slot was picked for (another costume resets it)
     private Task<ExportResult>? _export;
     private readonly List<string> _exportLog = [];
     private ExportResult? _lastExport;
@@ -130,6 +132,26 @@ public sealed partial class ViewerApp
         ImGui.SetNextItemWidth(-1);
         ImGui.Combo("##expfmt", ref _exportFormat, formats, formats.Length);
         Theme.HelpTip(Loc.T("Automatic: a .pak when the costume comes from a pak mod (loose files can't override a pak), otherwise a folder. A .pak always wins over other mods, since Fluffy installs it as the newest pak."));
+        // Costume slot: the mod can replace another of the fighter's slots (a slot swap)
+        int slotKey = _settings.LastCharacter * 1000 + _settings.LastCostume;
+        if (_exportSlotFor != slotKey) { _exportSlot = -1; _exportSlotFor = slotKey; }
+        var slots = _catalog.TryGetValue(_settings.LastCharacter, out var cl) ? cl.Where(c => c != _settings.LastCostume && c != 0).ToList() : [];
+        string SlotName(int c) => c < 0 ? Loc.F("Same as now (costume {0})", _settings.LastCostume) : Loc.F("Costume {0}", c);
+        Theme.Row(Loc.T("Costume slot"), 90);
+        ImGui.SetNextItemWidth(-1);
+        if (ImGui.BeginCombo("##expslot", SlotName(_exportSlot)))
+        {
+            foreach (int c in new[] { -1 }.Concat(slots))
+                if (ImGui.Selectable(SlotName(c), _exportSlot == c)) _exportSlot = c;
+            ImGui.EndCombo();
+        }
+        Theme.HelpTip(Loc.T("Which costume this mod replaces in game. Another slot moves the whole costume there (meshes, materials, textures, physics chains, color presets); the original slot stays as it is."));
+        if (_exportSlot >= 0)
+        {
+            ImGui.PushTextWrapPos(0);
+            ImGui.TextColored(Theme.TextDim, Loc.F("In game, costume {0} will show this costume. Always a complete mod.", _exportSlot));
+            ImGui.PopTextWrapPos();
+        }
         ImGui.TextDisabled(Loc.F("Saved to: {0}", _exportDir));
         if (ImGui.Button(Loc.T("Change folder...") + "##expdir", new Vector2(-1, 0)) && _exportDirPick is null)
             _exportDirPick = Dialogs.PickFolder(Loc.T("Where to save the mod"), _exportDir);
@@ -139,12 +161,12 @@ public sealed partial class ViewerApp
             _exportDirPick = null;
         }
         ImGui.Spacing();
-        bool can = (n > 0 || skinOn) && _modName.Trim().Length > 0 && _source == Source.Costume && _loading is null;
+        bool can = (n > 0 || skinOn || _exportSlot >= 0) && _modName.Trim().Length > 0 && _source == Source.Costume && _loading is null;
         ImGui.BeginDisabled(!can);
         if (Theme.PrimaryButton(Loc.T("Export mod") + "##export", new Vector2(-1, 38))) _shotPending = true;   // screenshot next frame, then export
         ImGui.EndDisabled();
         ImGui.EndDisabled();
-        if (n == 0 && !skinOn) ImGui.TextDisabled(Loc.T("Recolor something first (Recolor tab)"));
+        if (n == 0 && !skinOn && _exportSlot < 0) ImGui.TextDisabled(Loc.T("Recolor something first (Recolor tab)"));
 
         // Progress and result
         if (_export is not null || _exportLog.Count > 0)
@@ -198,7 +220,7 @@ public sealed partial class ViewerApp
         var edits = _model.Edits.ToDictionary(kv => kv.Key, kv => kv.Value.Clone());
         var preset = _settings.LastColor >= 0 ? CostumeColorPreset.PresetPath(_settings.LastCharacter, _settings.LastCostume, _settings.LastColor) : null;
         var req = new ExportRequest(_vfs, _settings.LastCharacter, _settings.LastCostume, preset, edits, _exportDir, _modName.Trim(),
-            _modAuthor.Trim(), _modDesc.Trim(), screenshot, _includeImported, (ExportFormat)_exportFormat);
+            _modAuthor.Trim(), _modDesc.Trim(), screenshot, _includeImported, (ExportFormat)_exportFormat, _exportSlot >= 0 ? _exportSlot : null);
         lock (_exportLog) _exportLog.Clear();
         _lastExport = null;
         _edits.SaveIfChanged(force: true);

@@ -190,15 +190,48 @@ public sealed partial class GameFileSystem : IDisposable
 
     public bool Exists(string vpath) => Locate(vpath) is not null;
 
+    /// <summary>
+    /// Mod files (imported mod and loose files) directly in a virtual folder whose names end with <paramref name="suffix"/>,
+    /// as virtual paths. Pak contents can't be listed by folder, so only mods are found.
+    /// </summary>
+    public List<string> ListModFiles(string vdir, string suffix)
+    {
+        vdir = PathUtil.Normalize(vdir).TrimEnd('/');
+        var found = new List<string>();
+        foreach (var root in _overlayDirs.Append(GameRoot))
+        {
+            var dir = Path.Combine(root, vdir.Replace('/', Path.DirectorySeparatorChar));
+            try
+            {
+                if (!Directory.Exists(dir)) continue;
+                foreach (var f in Directory.EnumerateFiles(dir))
+                    if (f.EndsWith(suffix, StringComparison.OrdinalIgnoreCase))
+                    {
+                        var v = vdir + "/" + Path.GetFileName(f);
+                        if (!found.Contains(v, StringComparer.OrdinalIgnoreCase)) found.Add(v);
+                    }
+            }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+        }
+        return found;
+    }
+
+    /// <summary>
+    /// Told about every file read from a mod (a loose file, an imported mod, or a mod pak) before it is read, with
+    /// "path (where)". Lets the viewer name the mod when a file makes it crash. Any thread.
+    /// </summary>
+    public Action<string>? ModFileRead { get; set; }
+
     public byte[]? ReadFile(string vpath)
     {
         vpath = PathUtil.Normalize(vpath);
-        if (OverlayFile(vpath) is { } of) return File.ReadAllBytes(of);
+        if (OverlayFile(vpath) is { } of) { ModFileRead?.Invoke($"{vpath} (imported mod)"); return File.ReadAllBytes(of); }
         if (_overlayPaks.Count > 0)
         {
             ulong h = Murmur3.PathHash(vpath);
             foreach (var pak in _overlayPaks)
-                if (pak.Entries.TryGetValue(h, out var entry)) return pak.Read(entry);
+                if (pak.Entries.TryGetValue(h, out var entry)) { ModFileRead?.Invoke($"{vpath} ({Path.GetFileName(pak.FilePath)}, imported mod)"); return pak.Read(entry); }
         }
         var loose = LoosePath(vpath);
         bool hasLoose = File.Exists(loose);
@@ -207,10 +240,15 @@ public sealed partial class GameFileSystem : IDisposable
             ulong hash = Murmur3.PathHash(vpath);
             foreach (var pak in _paks)
                 if (pak.Entries.TryGetValue(hash, out var entry))
+                {
+                    if (ModFileRead is { } note && pak.Entries.Count < ModPakMaxEntries && !Path.GetFileName(pak.FilePath).Equals("re_chunk_000.pak", StringComparison.OrdinalIgnoreCase))
+                        note($"{vpath} (mod pak {Path.GetFileName(pak.FilePath)})");
                     return pak.Read(entry);
+                }
         }
         if (hasLoose)
         {
+            ModFileRead?.Invoke($"{vpath} (loose file)");
             using var fs = new FileStream(loose, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
             var buf = new byte[fs.Length];
             fs.ReadExactly(buf);

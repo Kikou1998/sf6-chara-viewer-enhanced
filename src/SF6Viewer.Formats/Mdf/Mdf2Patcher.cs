@@ -90,6 +90,26 @@ public static class Mdf2Patcher
         return (result, changed);
     }
 
+    /// <summary>Sets flag bits (the material entry's first flags word) on the materials <paramref name="which"/> picks</summary>
+    /// <returns>A patched copy and how many materials changed</returns>
+    public static (byte[] data, int changed) SetFlags(byte[] mdf, Func<string, bool> which, uint set)
+    {
+        var result = (byte[])mdf.Clone();
+        var s = result.AsSpan();
+        if (s.Length < 16 || BinaryPrimitives.ReadUInt32LittleEndian(s) != Mdf2File.Magic)
+            throw new InvalidDataException("Not a RE Engine .mdf2 file");
+        int count = BinaryPrimitives.ReadUInt16LittleEndian(s[6..]), changed = 0;
+        for (int m = 0, pos = 16; m < count; m++, pos += 100)
+        {
+            if (!which(WString(s, BinaryPrimitives.ReadInt64LittleEndian(s[pos..])))) continue;
+            uint flags = BinaryPrimitives.ReadUInt32LittleEndian(s[(pos + 40)..]);
+            if ((flags & set) == set) continue;
+            BinaryPrimitives.WriteUInt32LittleEndian(s[(pos + 40)..], flags | set);
+            changed++;
+        }
+        return (result, changed);
+    }
+
     private static string WString(ReadOnlySpan<byte> s, long offset)
     {
         if (offset <= 0 || offset >= s.Length) return "";

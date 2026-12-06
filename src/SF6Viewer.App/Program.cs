@@ -14,6 +14,9 @@ Silk.NET.Windowing.Glfw.GlfwWindowing.RegisterPlatform();
 Silk.NET.Input.Glfw.GlfwInput.RegisterPlatform();
 
 string[] cli = Environment.GetCommandLineArgs().Skip(1).ToArray();
+SF6Viewer.App.Ui.CrashGuard.Install();
+// SF6_TUNE="knob=value;...": physics knobs for tests (see Skeleton.PhysTune)
+if (Environment.GetEnvironmentVariable("SF6_TUNE") is { } tune) SF6Viewer.App.Rendering.Skeleton.Tune = new SF6Viewer.App.Rendering.Skeleton.PhysTune().With(tune);
 
 // --update-test [install]: checks GitHub for a newer release (and installs it without restarting), no window
 if (cli.Length > 0 && cli[0] == "--update-test")
@@ -59,7 +62,70 @@ if (cli.Length > 0 && cli[0] == "--check")
     return;
 }
 
-// --export <character> <costume> <color> <outFolder> [modName]: exports the saved recolor of a costume as a mod (tests)
+// --physcmp <character> <costume> <capturePrefix> [csvOut]: drives the costume's skeleton with a game capture
+// (tools/reframework/sf6viewer_capture.lua) and prints how far the viewer's physics bones are from the game's
+if (cli.Length >= 4 && cli[0] == "--physcmp")
+{
+    var root = SF6Viewer.App.Ui.ViewerSettings.Load().GameRoot;
+    using var vfs = SF6Viewer.Formats.Vfs.GameFileSystem.Open(root, SF6Viewer.Formats.Pak.PakKeys.TryLoad(Path.Combine(AppContext.BaseDirectory, "pak_keys.json")));
+    int ch = int.Parse(cli[1]), co = int.Parse(cli[2]);
+    var m = SF6Viewer.App.Rendering.ModelLoader.Load(vfs, SF6Viewer.Formats.Vfs.CostumeScanner.Resolve(vfs, ch, co), new HashSet<string>(), null, readTextures: false);
+    var sk = new SF6Viewer.App.Rendering.Skeleton();
+    foreach (var p in m.Parts.OrderBy(p => p.Label.StartsWith("01") ? 0 : 1)) sk.Add(p.Mesh);
+    foreach (var p in m.Parts) if (p.Chain is not null) sk.Chains.Add(p.Chain);
+    sk.AttachSimulatedBones();
+    Console.WriteLine($"esf{ch:000} {co:000}: parts {string.Join(", ", m.Parts.Select(p => p.Label + (p.Chain is null ? "" : " (chain)")))}");
+    var cap = SF6Viewer.App.Rendering.PhysicsCapture.Load(cli[3], $"esf{ch:000}v00");
+    float amount = Environment.GetEnvironmentVariable("SF6_PHYS_AMOUNT") is { } am ? float.Parse(am, System.Globalization.CultureInfo.InvariantCulture) : 1f;
+    // SF6_SWEEP=file: one knob set per line (see Skeleton.PhysTune), one result line each
+    if (Environment.GetEnvironmentVariable("SF6_SWEEP") is { } sweep)
+        SF6Viewer.App.Rendering.PhysicsCompare.Sweep(sk, cap, File.ReadAllLines(sweep).Where(l => !l.StartsWith('#')));
+    else
+        SF6Viewer.App.Rendering.PhysicsCompare.Run(sk, cap, cli.Length > 4 ? cli[4] : null, amount);
+    return;
+}
+
+// --physinfo <character> <costume>: what the physics simulates for a costume (SF6_DEBUG_SIM=1 adds the Havok/cloth groups)
+if (cli.Length >= 3 && cli[0] == "--physinfo")
+{
+    var root = SF6Viewer.App.Ui.ViewerSettings.Load().GameRoot;
+    using var vfs = SF6Viewer.Formats.Vfs.GameFileSystem.Open(root, SF6Viewer.Formats.Pak.PakKeys.TryLoad(Path.Combine(AppContext.BaseDirectory, "pak_keys.json")));
+    int ch = int.Parse(cli[1]), co = int.Parse(cli[2]);
+    var m = SF6Viewer.App.Rendering.ModelLoader.Load(vfs, SF6Viewer.Formats.Vfs.CostumeScanner.Resolve(vfs, ch, co), new HashSet<string>(), null, readTextures: false);
+    foreach (var p in m.Parts) Console.WriteLine($"part {p.Label}: {p.MeshPath} chain {p.ChainPath ?? "-"} ({(p.Location is { } l && vfs.IsModFile(l) ? "mod" : "game")})");
+    var sk = new SF6Viewer.App.Rendering.Skeleton();
+    foreach (var p in m.Parts.OrderBy(p => p.Label.StartsWith("01") ? 0 : 1)) sk.Add(p.Mesh);
+    foreach (var p in m.Parts) if (p.Chain is not null) sk.Chains.Add(p.Chain);
+    sk.AttachSimulatedBones();
+    foreach (var line in sk.PhysicsReport()) Console.WriteLine(line);
+    return;
+}
+
+// --physfit <listFile> [startKnobs]: fits the physics knobs to several captures; each line of the list: character costume capturePrefix
+if (cli.Length >= 2 && cli[0] == "--physfit")
+{
+    var root = SF6Viewer.App.Ui.ViewerSettings.Load().GameRoot;
+    using var vfs = SF6Viewer.Formats.Vfs.GameFileSystem.Open(root, SF6Viewer.Formats.Pak.PakKeys.TryLoad(Path.Combine(AppContext.BaseDirectory, "pak_keys.json")));
+    var sets = new List<(string, SF6Viewer.App.Rendering.Skeleton, SF6Viewer.App.Rendering.PhysicsCapture)>();
+    foreach (var line in File.ReadAllLines(cli[1]).Where(l => l.Trim().Length > 0 && !l.StartsWith('#')))
+    {
+        var f = line.Split(' ', 3);
+        int ch = int.Parse(f[0]), co = int.Parse(f[1]);
+        var m = SF6Viewer.App.Rendering.ModelLoader.Load(vfs, SF6Viewer.Formats.Vfs.CostumeScanner.Resolve(vfs, ch, co), new HashSet<string>(), null, readTextures: false);
+        var sk = new SF6Viewer.App.Rendering.Skeleton();
+        foreach (var p in m.Parts.OrderBy(p => p.Label.StartsWith("01") ? 0 : 1)) sk.Add(p.Mesh);
+        foreach (var p in m.Parts) if (p.Chain is not null) sk.Chains.Add(p.Chain);
+        sk.AttachSimulatedBones();
+        sets.Add(($"esf{ch:000} {co:000} {Path.GetFileName(f[2])}", sk, SF6Viewer.App.Rendering.PhysicsCapture.Load(f[2], $"esf{ch:000}v00")));
+    }
+    var knobs = (Environment.GetEnvironmentVariable("SF6_KNOBS") ?? "DampAdd:0.05:0:0.6,Carry:0.2:0:1,LimitScale:0.2:0.2:1.5,SpringAdd:0.02:0:0.3,GravScale:0.2:0:2,HavokKeep:0.05:0.3:0.99,HavokPull:0.01:0:0.3,HavokMax:15:10:120,ClothKeep:0.05:0.3:0.99")
+        .Split(',').Select(k => k.Split(':')).Select(k => (k[0], float.Parse(k[1], System.Globalization.CultureInfo.InvariantCulture), float.Parse(k[2], System.Globalization.CultureInfo.InvariantCulture), float.Parse(k[3], System.Globalization.CultureInfo.InvariantCulture))).ToArray();
+    SF6Viewer.App.Rendering.PhysicsCompare.Fit(sets, cli.Length > 2 ? cli[2] : "", knobs, int.Parse(Environment.GetEnvironmentVariable("SF6_ROUNDS") ?? "8"));
+    return;
+}
+
+// --export <character> <costume> <color> <outFolder> [modName]: exports the saved recolor of a costume as a mod (tests;
+// SF6_EXPORT_SLOT=n: to costume slot n)
 if (cli.Length >= 5 && cli[0] == "--export")
 {
     var root = SF6Viewer.App.Ui.ViewerSettings.Load().GameRoot;
@@ -70,13 +136,17 @@ if (cli.Length >= 5 && cli[0] == "--export")
     var sw = System.Diagnostics.Stopwatch.StartNew();
     var res = SF6Viewer.App.Editing.RecolorExporter.Run(new(vfs, ch, co, col > 0 ? SF6Viewer.Formats.Rsz.CostumeColorPreset.PresetPath(ch, co, col) : null, edits,
         cli[4], cli.Length > 5 ? cli[5] : "Test Recolor", "tester", "", null, Environment.GetEnvironmentVariable("SF6_EXPORT_ONLY_RECOLOR") is null,
-        Environment.GetEnvironmentVariable("SF6_EXPORT_FORMAT") switch { "pak" => SF6Viewer.App.Editing.ExportFormat.Pak, "folder" => SF6Viewer.App.Editing.ExportFormat.Folder, _ => SF6Viewer.App.Editing.ExportFormat.Auto }), s => Console.WriteLine($"[{sw.Elapsed.TotalSeconds:F1}s] {s}"));
+        Environment.GetEnvironmentVariable("SF6_EXPORT_FORMAT") switch { "pak" => SF6Viewer.App.Editing.ExportFormat.Pak, "folder" => SF6Viewer.App.Editing.ExportFormat.Folder, _ => SF6Viewer.App.Editing.ExportFormat.Auto },
+        Environment.GetEnvironmentVariable("SF6_EXPORT_SLOT") is { } slot ? int.Parse(slot) : null), s => Console.WriteLine($"[{sw.Elapsed.TotalSeconds:F1}s] {s}"));
     Console.WriteLine(res.Ok ? $"OK {res.ModFolder}" : "FAILED");
     return;
 }
 
 // --pet [character costume color]: desktop pet window (see PetHost)
 if (cli.Length > 0 && cli[0] == "--pet") { SF6Viewer.App.DesktopPet.PetHost.Run(cli); return; }
+
+// Only the main viewer window keeps the "what was loading" marker (it remembers the costume that crashed it)
+SF6Viewer.App.Ui.CrashGuard.MarkerEnabled = (!snapshotMode && !uiShot && !editorMode) || Environment.GetEnvironmentVariable("SF6_GUARD_TEST") is not null;
 
 var options = WindowOptions.Default with
 {

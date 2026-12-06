@@ -11,7 +11,8 @@ namespace SF6Viewer.App.Editing;
 
 public sealed record ExportRequest(
     GameFileSystem Vfs, int Character, int Costume, string? PresetPath, IReadOnlyDictionary<string, MaterialEdit> Edits,
-    string OutputFolder, string ModName, string Author, string Description, byte[]? ScreenshotPng, bool IncludeModFiles, ExportFormat Format = ExportFormat.Auto);
+    string OutputFolder, string ModName, string Author, string Description, byte[]? ScreenshotPng, bool IncludeModFiles, ExportFormat Format = ExportFormat.Auto,
+    int? TargetCostume = null);
 
 /// <summary>Folder = loose files for Fluffy; Pak = one .pak (Fluffy installs it as the newest patch pak, so it wins over
 /// pak-installed mods); Auto = a pak when the costume comes from a pak mod, otherwise a folder</summary>
@@ -36,6 +37,11 @@ public static class RecolorExporter
     private const string ExportMarker = ".sf6modviewer_export";
 
     private sealed record Edited(CpuPart Part, int MatIndex, CpuMaterial Mat, MdfMaterial Mdf, MaterialEdit Edit, string Albedo, string? Cmask1, string? Cmask2);
+    /// <summary>A material made see-through: its alpha map (ATOS, alpha in red) is scaled and its alpha test turned on</summary>
+    private sealed record SeeThrough(CpuPart Part, int MatIndex, MdfMaterial Mdf, float Opacity, string Atos);
+    private static readonly string[] AtosTypes = ["AlphaTranslucentOcclusionSSSMap", "AlphaTranslucentOcclusionCavityMap"];
+    /// <summary>mdf2 material flag BaseAlphaTestEnable (every alpha-tested material of the game has it)</summary>
+    private const uint AlphaTestFlag = 1u << 1;
 
     public static ExportResult Run(ExportRequest r, Action<string> progress)
     {
@@ -44,6 +50,8 @@ public static class RecolorExporter
         try
         {
             var vfs = r.Vfs;
+            if (r.TargetCostume == r.Costume) r = r with { TargetCostume = null };
+            if (r.TargetCostume is not null) r = r with { IncludeModFiles = true };   // the new slot needs every file of the costume
             string slug = Slug(r.ModName);
             string modDir = Path.Combine(r.OutputFolder, SafeFolderName(r.ModName));
             // Replace only our own previous export of the same name (it has the marker file); never a folder the user
@@ -94,6 +102,7 @@ public static class RecolorExporter
             }
 
             var edited = new List<Edited>();
+            var seeThrough = new List<SeeThrough>();
             var hairNoted = new HashSet<string>();
             foreach (var part in model.Parts)
                 for (int i = 0; i < part.Materials.Count; i++)
@@ -102,19 +111,30 @@ public static class RecolorExporter
                     if (!r.Edits.TryGetValue(MaterialEditStore.MaterialKey(part.Label, mat.Name), out var e) || !e.Enabled) continue;
                     if (!mdfs.TryGetValue(part, out var mm)) { Log(string.Format(Loc("{0}: skipped, the part has no material file of its own"), mat.Name)); continue; }
                     var m = mm.FirstOrDefault(x => x.Name == mat.Name);
+                    if (m is not null && e.ChangesOpacity)
+                    {
+                        var atos = m.FindTexture(AtosTypes);
+                        if (atos is not null && Baked(atos))
+                            Log(string.Format(Loc("{0}: its opacity is already in the loaded exported mod; not applied again"), mat.Name));
+                        else if (atos is null || atos.StartsWith("systems/", StringComparison.OrdinalIgnoreCase))
+                            Log(string.Format(Loc("{0}: can't be made see-through (the material has no alpha map)"), mat.Name));
+                        else seeThrough.Add(new SeeThrough(part, i, m, Math.Clamp(e.Opacity, 0, 1), atos));
+                    }
+                    if (!e.ChangesColor && e.Gloss is null) continue;   // only the opacity
                     var albedo = m?.FindTexture(ModelLoader.AlbedoTypes);
                     if (m is null || albedo is null || albedo.StartsWith("systems/", StringComparison.OrdinalIgnoreCase))
                     { Log(string.Format(Loc("{0}: skipped, no color texture"), mat.Name)); continue; }
+                    // A loaded export already has this color in its texture: painting it again would apply it twice (darker,
+                    // up to black). The preview doesn't apply it again either (ModelLoader.AlbedoBaked).
+                    if (Baked(albedo)) { Log(string.Format(Loc("{0}: its color is already in the loaded exported mod; not applied again"), mat.Name)); continue; }
                     edited.Add(new Edited(part, i, mat, m, e, albedo, Tex(m, "CustomizeColor_Mask"), Tex(m, "CustomizeColor_Mask2")));
-                    if (albedo.Contains("/mvrecolor/", StringComparison.OrdinalIgnoreCase) && hairNoted.Add("*mvrecolor"))
-                        Log(Loc("Note: an exported recolor is installed for this costume, so this one is painted over it. For a clean result, turn the old recolor off in Fluffy, press F5, and export again."));
                     if (mat.WholeTint && mat.Tint is { } t && t[0].W > 0 && hairNoted.Add(part.Label))
                         Log(string.Format(Loc("{0}: the color preset tints this hair as a whole; in game it still mixes with the preset color"), part.Label));
                 }
             // Skin shine / sweat: the Roughness and Sweat_Rate of every skin material (body and face shaders; not hair)
             var skin = r.Edits.TryGetValue(MaterialEditStore.SkinKey, out var se) && se.Enabled ? se : null;
             List<CpuPart> skinParts = skin is null ? [] : model.Parts.Where(p => mdfs.ContainsKey(p) && p.Materials.Any(m => m.Skin)).ToList();
-            if (edited.Count == 0 && skinParts.Count == 0) { Log(Loc("Nothing to export: no recolored material (Recolor tab).")); return new(false, null, null, log); }
+            if (edited.Count == 0 && skinParts.Count == 0 && seeThrough.Count == 0 && r.TargetCostume is null) { Log(Loc("Nothing to export: no recolored material (Recolor tab).")); return new(false, null, null, log); }
 
             var replace = new Dictionary<string, string>(relocated, StringComparer.OrdinalIgnoreCase);
             string NewPath(string old)
@@ -139,7 +159,7 @@ public static class RecolorExporter
                     if (mm.FirstOrDefault(x => x.Name == part.Materials[i].Name) is { } m) users.Add((part, i, m));
 
             // 1. Albedo textures
-            foreach (var group in edited.GroupBy(e => e.Albedo, StringComparer.OrdinalIgnoreCase))
+            foreach (var group in edited.Where(e => e.Edit.ChangesColor).GroupBy(e => e.Albedo, StringComparer.OrdinalIgnoreCase))
             {
                 Log(string.Format(Loc("Painting {0}..."), Path.GetFileName(group.Key)));
                 var (tex, raw) = ReadTex(vfs, group.Key);
@@ -201,7 +221,7 @@ public static class RecolorExporter
             }
 
             // 2. Color masks: cleared under the edited materials, so the preset's colors no longer tint them in game
-            var maskUses = edited.SelectMany(e => new[] { (e, path: e.Cmask1), (e, path: e.Cmask2) })
+            var maskUses = edited.Where(e => e.Edit.ChangesColor).SelectMany(e => new[] { (e, path: e.Cmask1), (e, path: e.Cmask2) })
                                  .Where(x => x.path is not null && !x.path.StartsWith("systems/", StringComparison.OrdinalIgnoreCase));
             foreach (var group in maskUses.GroupBy(x => x.path!, StringComparer.OrdinalIgnoreCase))
             {
@@ -222,23 +242,79 @@ public static class RecolorExporter
                 replace[group.Key] = np;
             }
 
+            // 2b. Alpha maps of see-through materials: the alpha (red) scaled under the material, so the game's alpha test
+            // dithers it (0 = hidden). A material that wasn't alpha-tested had no alpha in use there: it starts from opaque.
+            var seeDone = new HashSet<SeeThrough>();   // the ones with alpha painted, which get the alpha test below
+            foreach (var group in seeThrough.GroupBy(x => x.Atos, StringComparer.OrdinalIgnoreCase))
+            {
+                var (tex, raw) = ReadTex(vfs, group.Key);
+                if (tex is null) { Log(string.Format(Loc("Texture not found: {0}"), group.Key)); continue; }
+                Log(string.Format(Loc("Making {0} see-through..."), Path.GetFileName(group.Key)));
+                int w = tex.Width, h = tex.Height;
+                var px = TexDecoder.DecodeRgba32(tex);
+                var owner = new int[w * h];
+                Array.Fill(owner, -1);
+                var here = group.ToList();
+                // Other materials on this map keep their alpha, also where their UVs overlap the edited ones' (else they'd
+                // turn see-through too) and where the dilation below would spill into them
+                foreach (var u in users.Where(u => string.Equals(u.mdf.FindTexture(AtosTypes), group.Key, StringComparison.OrdinalIgnoreCase)
+                                                   && !here.Any(x => x.Part == u.part && x.MatIndex == u.index)))
+                    Rasterize(u.part.Mesh, u.index, w, h, useUv1: false, owner, here.Count, null);
+                for (int k = 0; k < here.Count; k++) Rasterize(here[k].Part.Mesh, here[k].MatIndex, w, h, useUv1: false, owner, k, null, overwrite: false);
+                Dilate(owner, null, w, h, 2);
+                var changed = new bool[w * h];
+                var texels = new int[here.Count];
+                for (int i = 0; i < owner.Length; i++)
+                {
+                    int o = owner[i];
+                    if (o < 0 || o >= here.Count) continue;
+                    texels[o]++;
+                    float a = here[o].Mdf.AlphaTest ? px[i * 4] : 255;
+                    px[i * 4] = (byte)Math.Clamp(MathF.Round(a * here[o].Opacity), 0, 255);
+                    changed[i] = true;
+                }
+                var np = NewPath(group.Key);
+                WriteTex(np, TexWriter.WriteBc7Changed(raw!, tex, px, w, h, changed) ?? TexWriter.WriteBc7(raw!, px, w, h, srgb: tex.Format.IsSrgb()));
+                replace[group.Key] = np;
+                for (int k = 0; k < here.Count; k++)
+                    if (texels[k] == 0) Log(string.Format(Loc("{0}: unchanged, its alpha map area is all shared with other materials"), here[k].Mdf.Name));
+                foreach (var x in here.Where((_, k) => texels[k] > 0))
+                {
+                    seeDone.Add(x);
+                    Log(string.Format(Loc(x.Opacity <= 0.001f ? "{0}: hidden" : "{0}: see-through, {1:0}% opacity"), x.Mdf.Name, x.Opacity * 100));
+                }
+            }
+
             // 3. Material files of the parts with edits, pointing at the new textures (and with the skin values)
             // (plus the parts that use a relocated shared texture)
             var usesRelocated = mdfs.Where(kv => kv.Value.Any(m => m.Textures.Any(t => relocated.ContainsKey(t.Path)))).Select(kv => kv.Key);
-            foreach (var part in edited.Select(e => e.Part).Concat(skinParts).Concat(usesRelocated).Distinct())
+            foreach (var part in edited.Select(e => e.Part).Concat(seeDone.Select(x => x.Part)).Concat(skinParts).Concat(usesRelocated).Distinct())
             {
                 var (data, n) = Mdf2Patcher.ReplaceTextures(vfs.ReadFile(part.MdfPath!)!, replace);
+                // See-through materials: alpha test on (the game's shader set has that variant for every character material)
+                var seeNames = seeDone.Where(x => x.Part == part).Select(x => x.Mdf.Name).ToHashSet();
+                if (seeNames.Count > 0) (data, _) = Mdf2Patcher.SetFlags(data, seeNames.Contains, AlphaTestFlag);
                 if (skin is not null)
                 {
                     var skinNames = part.Materials.Where(m => m.Skin).Select(m => m.Name).ToHashSet();
                     // Roughness and Sweat_Rate as oil-skin mods set them; glossier than vanilla also smooths the detail maps
                     float rough = skin.SkinRoughness, sweat = skin.Sweat;
-                    var (patched, k) = Mdf2Patcher.SetFloats(data, skinNames.Contains, (prop, old) =>
-                        prop.Equals("Roughness", StringComparison.OrdinalIgnoreCase) ? rough
-                        : prop.Equals("Sweat_Rate", StringComparison.OrdinalIgnoreCase) ? sweat
-                        : prop.Contains("DetailMap", StringComparison.OrdinalIgnoreCase) && prop.EndsWith("_Roughness", StringComparison.OrdinalIgnoreCase) ? old * Math.Min(1, rough)
-                        : null);
-                    data = patched;
+                    int k = 0;
+                    foreach (var name in skinNames)
+                    {
+                        // The material's Roughness now. An earlier export (or the same edit loaded back) scaled the detail maps
+                        // by it already: those are at or below it, while vanilla and oil-skin mods leave them at 1. Undo that
+                        // first, so exporting twice doesn't make the skin glossier each time (detail 0.04 x 0.04).
+                        float r0 = mdfs[part].FirstOrDefault(x => x.Name == name)?.Properties.GetValueOrDefault("Roughness") is { Length: > 0 } rr ? rr[0] : 1;
+                        var (patched, kk) = Mdf2Patcher.SetFloats(data, n => n == name, (prop, old) =>
+                            prop.Equals("Roughness", StringComparison.OrdinalIgnoreCase) ? rough
+                            : prop.Equals("Sweat_Rate", StringComparison.OrdinalIgnoreCase) ? sweat
+                            : prop.Contains("DetailMap", StringComparison.OrdinalIgnoreCase) && prop.EndsWith("_Roughness", StringComparison.OrdinalIgnoreCase)
+                                ? (r0 is > 0.001f and < 1 && old <= r0 + 0.001f ? 1 : old) * Math.Min(1, rough)
+                            : null);
+                        data = patched;
+                        k += kk;
+                    }
                     if (k > 0) Log(string.Format(Loc("{0}: skin shine set ({1} materials)"), part.Label, skinNames.Count));
                 }
                 // Metal and gloss: the material's Metallic (scales the metal mask painted above) and Roughness (scales
@@ -262,8 +338,15 @@ public static class RecolorExporter
                     Log(string.Format(Loc(n > 0 ? "Note: {0} is shared with other costumes; they get the new colors too"
                                                 : "Note: {0} is shared with other costumes; they get the skin shine too"), Path.GetFileName(part.MdfPath)));
             }
-            if (r.PresetPath is not null)
+            if (r.PresetPath is not null && edited.Any(e => e.Edit.ChangesColor))
                 Log(Loc("The colors are baked from the color preset shown now; in game, every color number shows them on the recolored parts."));
+
+            // 3b. Another costume slot: everything moves to that slot's paths
+            if (r.TargetCostume is int target) MoveToSlot(vfs, r.Character, r.Costume, target, parts, modDir, Log);
+
+            // Every texture the exported materials use must exist (in the export or the game), or the part shows white in game
+            foreach (var missing in MissingTextures(vfs, modDir))
+                Log(string.Format(Loc("Warning: {0} is missing; in game that part shows white. If an earlier recolor of this costume is installed, turn it off in Fluffy, press F5 and export again."), missing));
 
             // 4. Fluffy files
             if (asPak)
@@ -307,6 +390,135 @@ public static class RecolorExporter
 
     private static string Loc(string s) => Ui.Loc.T(s);
 
+    /// <summary>Textures the material files in the export use that neither the export nor the game (with the installed mods) has</summary>
+    private static List<string> MissingTextures(GameFileSystem vfs, string modDir)
+    {
+        var missing = new SortedSet<string>(StringComparer.OrdinalIgnoreCase);
+        var nat = Path.Combine(modDir, "natives");
+        if (!Directory.Exists(nat)) return [];
+        foreach (var f in Directory.EnumerateFiles(nat, "*.mdf2.*", SearchOption.AllDirectories))
+        {
+            List<MdfMaterial> mats;
+            try { mats = Mdf2File.Read(File.ReadAllBytes(f)); } catch { continue; }
+            foreach (var t in mats.SelectMany(m => m.Textures))
+            {
+                if (string.IsNullOrEmpty(t.Path) || t.Path.StartsWith("systems/", StringComparison.OrdinalIgnoreCase)) continue;
+                var plain = Sf6Paths.ToNatives(t.Path);
+                var streaming = Sf6Paths.Prefix + "streaming/" + plain[Sf6Paths.Prefix.Length..];
+                bool inExport = Sf6Paths.TexVersions.Any(v => File.Exists(Path.Combine(modDir, $"{plain}.{v}".Replace('/', Path.DirectorySeparatorChar)))
+                                                           || File.Exists(Path.Combine(modDir, $"{streaming}.{v}".Replace('/', Path.DirectorySeparatorChar))));
+                if (!inExport && Sf6Paths.ResolveTexture(vfs, t.Path) is null) missing.Add(t.Path);
+            }
+        }
+        return missing.ToList();
+    }
+
+    /// <summary>A texture one of our exports wrote (the color or opacity edits are already in it)</summary>
+    public static bool Baked(string texturePath) => texturePath.Contains("/mvrecolor/", StringComparison.OrdinalIgnoreCase);
+
+    private static string SlotDir(int ch, int co) => $"natives/stm/product/model/esf/esf{ch:000}/{co:000}/";
+    private static string StreamingSlotDir(int ch, int co) => $"natives/stm/streaming/product/model/esf/esf{ch:000}/{co:000}/";
+
+    /// <summary>
+    /// Makes the export replace costume slot <paramref name="target"/> instead of <paramref name="source"/>, the way slot-swap
+    /// mods do it: every file of the costume goes to the target slot's paths (esfCCC_SSS_ in file names becomes esfCCC_TTT_):
+    ///   - what the export wrote under the source slot (recolored textures and materials, the mods' files);
+    ///   - the costume's meshes, materials, physics chains and color presets from the game or the installed mods, including
+    ///     parts it borrows from another costume (a borrowed head or hair becomes the target slot's own);
+    ///   - the materials then point at the moved textures. Textures of the game itself stay where they are.
+    /// The source slot is left as it was.
+    /// </summary>
+    private static void MoveToSlot(GameFileSystem vfs, int ch, int source, int target, List<CostumePart> parts, string modDir, Action<string> log)
+    {
+        log(string.Format(Loc("Moving the costume to slot {0:000}..."), target));
+        string from = $"esf{ch:000}_{source:000}_", to = $"esf{ch:000}_{target:000}_";
+        string Rename(string rel) => rel.Replace(from, to, StringComparison.OrdinalIgnoreCase);
+        string Local(string rel) => Path.Combine(modDir, rel.Replace('/', Path.DirectorySeparatorChar));
+        string Rel(string file) => Path.GetRelativePath(modDir, file).Replace('\\', '/');
+
+        // 1. Files already in the export under the source slot → the target slot
+        var moved = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);   // old relative path → new
+        foreach (var (src, dst) in new[] { (SlotDir(ch, source), SlotDir(ch, target)), (StreamingSlotDir(ch, source), StreamingSlotDir(ch, target)) })
+        {
+            var dir = Local(src);
+            if (!Directory.Exists(dir)) continue;
+            foreach (var f in Directory.EnumerateFiles(dir, "*", SearchOption.AllDirectories).ToList())
+            {
+                var rel = Rel(f);
+                var nrel = dst + Rename(rel[src.Length..]);
+                Directory.CreateDirectory(Path.GetDirectoryName(Local(nrel))!);
+                File.Move(f, Local(nrel), true);
+                moved[rel] = nrel;
+            }
+            Directory.Delete(dir, true);
+        }
+
+        // 2. Each part's mesh, material and chain at the target slot's own paths (from the export when it has them)
+        void Put(string? fromRel, string toRel, bool removeFrom = false)
+        {
+            if (fromRel is null || File.Exists(Local(toRel))) return;
+            fromRel = fromRel.Replace('\\', '/');
+            byte[]? bytes = File.Exists(Local(fromRel)) ? File.ReadAllBytes(Local(fromRel)) : vfs.ReadFile(fromRel);
+            if (bytes is null) return;
+            Directory.CreateDirectory(Path.GetDirectoryName(Local(toRel))!);
+            File.WriteAllBytes(Local(toRel), bytes);
+            // A shared material the export patched (e.g. 000's head) would recolor every costume using it: only the target gets it
+            if (removeFrom && File.Exists(Local(fromRel))) File.Delete(Local(fromRel));
+        }
+        foreach (var part in parts)
+        {
+            int p = int.Parse(part.Label[..2]);
+            string mesh = CostumeScanner.MeshPath(ch, target, p);
+            Put(moved.ContainsKey(part.MeshPath) ? null : part.MeshPath, mesh);
+            string mdf = CostumeScanner.MdfPath(ch, target, p);
+            string? srcMdf = part.MdfPath ?? CostumeScanner.MdfPath(ch, source, p);
+            Put(moved.ContainsKey(srcMdf) ? null : srcMdf, mdf, removeFrom: !srcMdf.StartsWith(SlotDir(ch, source), StringComparison.OrdinalIgnoreCase));
+            // Physics chain next to the mesh or one folder up
+            var m = part.MeshPath.Replace('\\', '/');
+            string dir = m[..m.LastIndexOf('/')], stem = Path.GetFileName(m)[..Path.GetFileName(m).IndexOf(".mesh", StringComparison.OrdinalIgnoreCase)];
+            string tdir = mesh[..mesh.LastIndexOf('/')], tstem = $"esf{ch:000}_{target:000}_{p:00}";
+            foreach (var (cand, dest) in new[] { ($"{dir}/{stem}_chain.chain.52", $"{tdir}/{tstem}_chain.chain.52"),
+                                                 ($"{dir[..dir.LastIndexOf('/')]}/{stem}_chain.chain.52", $"{tdir[..tdir.LastIndexOf('/')]}/{tstem}_chain.chain.52") })
+                if (!moved.ContainsKey(cand) && vfs.Exists(cand)) Put(cand, dest);
+        }
+        // 3. Color presets: the target slot's color numbers show this costume's colors
+        foreach (var name in Enumerable.Range(0, 31).Select(n => $"cmd_{n:000}")
+                     .Concat(Enumerable.Range(1, 10).SelectMany(n => new[] { $"cmd_dx_{n:000}", $"cmd_ex_{n:000}" })))
+        {
+            string src = $"{SlotDir(ch, source)}esf{ch:000}_{source:000}_{name}.user.2";
+            if (!moved.ContainsKey(src) && vfs.Exists(src)) Put(src, $"{SlotDir(ch, target)}esf{ch:000}_{target:000}_{name}.user.2");
+        }
+
+        // 4. Materials at the target slot point at the moved textures (resource paths: no natives/stm/, no streaming/, no version)
+        static string Resource(string rel)
+        {
+            var r = rel.Replace('\\', '/');
+            if (r.StartsWith("natives/stm/streaming/", StringComparison.OrdinalIgnoreCase)) r = r["natives/stm/streaming/".Length..];
+            else if (r.StartsWith("natives/stm/", StringComparison.OrdinalIgnoreCase)) r = r["natives/stm/".Length..];
+            int dot = r.LastIndexOf('.');
+            return dot > 0 && r[(dot + 1)..].All(char.IsDigit) ? r[..dot] : r;
+        }
+        var texMap = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (o, n) in moved)
+            if (o.Contains(".tex.", StringComparison.OrdinalIgnoreCase)) texMap[Resource(o)] = Resource(n);
+        int fixedMdf = 0;
+        var tdirAll = Local(SlotDir(ch, target));
+        if (Directory.Exists(tdirAll))
+            foreach (var f in Directory.EnumerateFiles(tdirAll, "*.mdf2.*", SearchOption.AllDirectories))
+            {
+                var (data, n) = Mdf2Patcher.ReplaceTextures(File.ReadAllBytes(f), texMap);
+                if (n > 0) { File.WriteAllBytes(f, data); fixedMdf++; }
+            }
+
+        var missing = Enumerable.Range(0, CostumeScanner.MaxPart + 1)
+            .Where(p => p != 10 && vfs.Exists(CostumeScanner.MeshPath(ch, target, p)) && !parts.Any(x => x.Label.StartsWith($"{p:00}")))
+            .ToList();
+        foreach (int p in missing)
+            log(string.Format(Loc("Note: slot {0:000} has a part {1:00} this costume doesn't; it stays in game"), target, p));
+        log(string.Format(Loc("Slot {0:000}: {1} files moved, materials updated: {2}. Slot {3:000} is unchanged."), target, moved.Count, fixedMdf, source));
+        log(Loc("Note: hair and cloth physics the game keeps outside the costume folder stay the target slot's; if hair looks stiff in game, that's why."));
+    }
+
     /// <summary>
     /// Copies the mod files (loose, imported or from a mod pak) the costume uses into the mod folder; returns how many.
     /// Textures from outside the costume's own folder (shared ones such as cmn015's sweat mask, or another fighter's
@@ -330,6 +542,24 @@ public static class RecolorExporter
                 {
                     if (string.IsNullOrEmpty(t.Path) || t.Path.StartsWith("systems/", StringComparison.OrdinalIgnoreCase)) continue;
                     var plain = Sf6Paths.ToNatives(t.Path);
+                    if (Baked(t.Path))
+                    {
+                        // A texture of an earlier export installed now (its colors are kept, not painted again): the material
+                        // files of this export still point at it, so it's copied in, or it would vanish once Fluffy replaces
+                        // or removes that export and the part would show white in game
+                        if (relocated.ContainsKey(t.Path)) continue;
+                        var kloc = Sf6Paths.ResolveTexture(vfs, t.Path);
+                        if (kloc is null || vfs.ReadFile(kloc.Path) is not { Length: > 0x20 } kb) continue;   // reported as missing later
+                        kb[0x1C] = (byte)(kb[0x1C] & ~1);
+                        string kname = Path.GetFileNameWithoutExtension(t.Path.Replace('\\', '/'));
+                        string kres = $"product/model/esf/esf{ch:000}/{co:000}/mvrecolor/{slug}/kept/{kname}.tex".ToLowerInvariant();
+                        var kdst = Path.Combine(modDir, "natives", "stm", (kres + "." + TexVersion).Replace('/', Path.DirectorySeparatorChar));
+                        Directory.CreateDirectory(Path.GetDirectoryName(kdst)!);
+                        File.WriteAllBytes(kdst, kb);
+                        relocated[t.Path] = kres;
+                        moved++;
+                        continue;
+                    }
                     if (!plain.StartsWith(own, StringComparison.OrdinalIgnoreCase))
                     {
                         if (relocated.ContainsKey(t.Path)) continue;
