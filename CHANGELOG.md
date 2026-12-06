@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.7.5 — 2026-12-07
+
+### Removed
+
+- **The fullscreen button and all of its code.** The borderless/topmost fullscreen could leave the viewer above
+  the desktop after Alt-Tab (and was suspected of interfering with the mouse), so it is gone. The 3D view is
+  back to the two buttons: auto camera and hide/show panel.
 ## 1.7.4 — 2026-12-07
 
 ### Fixed

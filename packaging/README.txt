@@ -42,10 +42,7 @@ The two buttons at the top right of the 3D view:
   - "Hide panel": hides the side panel for a clean view of the animation. A
     "Show panel" button stays in the same corner, so there is no shortcut to
     remember.
-  - "Fullscreen": borderless fullscreen at the monitor size (no display
-    mode switch, Alt-Tab friendly, stays on top while fullscreen); the button
-    then reads "Windowed" and
-    clicking it returns to the previous window size and position.
+
 Mouse: left drag = orbit, right drag = pan, wheel = zoom, F5 = reload.
 
 The rest of the program is the same as the original:

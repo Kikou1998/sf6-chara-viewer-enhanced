@@ -290,54 +290,6 @@ window.Load += () =>
     }
     app = new ViewerApp(gl, editorStart, editorMode: editorMode || (uiShot && cli.Length > 3 && cli[3] == "mod"));
     if (uiShot) app.ForceTab = cli.Length > 3 ? cli[3] : "char";
-    // Fullscreen button in the 3D view: same window, toggled with F11-style semantics
-    // Borderless fullscreen (like WoW / Dota 2): no video mode switch, just an undecorated window at monitor size
-    bool fullscreen = false;
-    var savedBorder = WindowBorder.Resizable;
-    var savedPosition = new Vector2D<int>(0, 0);
-    var savedSize = new Vector2D<int>(1600, 900);
-    bool savedTopMost = false;
-    // Only stay above the desktop while the viewer itself is focused: Alt-Tab (or clicking another window)
-    // must bring that window to the front instead of leaving a topmost fullscreen window in the way.
-    window.FocusChanged += focused =>
-    {
-        if (!fullscreen) return;
-        try { window.TopMost = focused; } catch { }
-    };
-    app.IsFullscreen = () => fullscreen;
-    app.ToggleFullscreen = () =>
-    {
-        try
-        {
-            if (!fullscreen)
-            {
-                savedBorder = window.WindowBorder;
-                savedPosition = window.Position;
-                savedSize = window.Size;
-                savedTopMost = window.TopMost;
-                // Silk's IMonitor.Bounds is the WORK area (taskbar excluded); the video mode is the full screen.
-                var monitor = window.Monitor;
-                var area = monitor?.Bounds ?? new Rectangle<int>(0, 0, savedSize.X, savedSize.Y);
-                var resolution = area.Size;
-                if (monitor is { } m && m.VideoMode.Resolution is { } modeSize) resolution = modeSize;
-                if (resolution.X <= 0 || resolution.Y <= 0) resolution = area.Size;
-                window.WindowBorder = WindowBorder.Hidden;
-                window.Position = new Vector2D<int>(area.Origin.X, area.Origin.Y);
-                window.Size = new Vector2D<int>(resolution.X, resolution.Y);
-                window.TopMost = true;   // raise after resizing, so the window covers the taskbar area
-                fullscreen = true;
-            }
-            else
-            {
-                window.TopMost = savedTopMost;
-                window.WindowBorder = savedBorder;
-                window.Position = savedPosition;
-                window.Size = savedSize;
-                fullscreen = false;
-            }
-        }
-        catch { /* the backend refused; keep the current state */ }
-    };
     if (uiShot) app.AutoCam.Enabled = false;   // UI screenshots compare the layout, not a turning camera
     // SF6_UPDATE_PREVIEW: --uishot with the "update available" window (needs a build with an older -p:Version)
     if (uiShot && Environment.GetEnvironmentVariable("SF6_UPDATE_PREVIEW") is not null)
