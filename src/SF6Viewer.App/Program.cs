@@ -296,6 +296,7 @@ window.Load += () =>
     var savedBorder = WindowBorder.Resizable;
     var savedPosition = new Vector2D<int>(0, 0);
     var savedSize = new Vector2D<int>(1600, 900);
+    bool savedTopMost = false;
     app.IsFullscreen = () => fullscreen;
     app.ToggleFullscreen = () =>
     {
@@ -306,14 +307,17 @@ window.Load += () =>
                 savedBorder = window.WindowBorder;
                 savedPosition = window.Position;
                 savedSize = window.Size;
+                savedTopMost = window.TopMost;
                 var bounds = (window.Monitor?.Bounds) ?? new Rectangle<int>(0, 0, savedSize.X, savedSize.Y);
                 window.WindowBorder = WindowBorder.Hidden;
                 window.Position = new Vector2D<int>(bounds.Origin.X, bounds.Origin.Y);
                 window.Size = new Vector2D<int>(bounds.Size.X, bounds.Size.Y);
+                window.TopMost = true;   // borderless fullscreen stays above the taskbar and other windows
                 fullscreen = true;
             }
             else
             {
+                window.TopMost = savedTopMost;
                 window.WindowBorder = savedBorder;
                 window.Position = savedPosition;
                 window.Size = savedSize;

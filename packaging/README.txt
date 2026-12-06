@@ -43,7 +43,8 @@ The two buttons at the top right of the 3D view:
     "Show panel" button stays in the same corner, so there is no shortcut to
     remember.
   - "Fullscreen": borderless fullscreen at the monitor size (no display
-    mode switch, Alt-Tab friendly); the button then reads "Windowed" and
+    mode switch, Alt-Tab friendly, stays on top while fullscreen); the button
+    then reads "Windowed" and
     clicking it returns to the previous window size and position.
 Mouse: left drag = orbit, right drag = pan, wheel = zoom, F5 = reload.
 

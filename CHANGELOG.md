@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.7.2 — 2026-12-07
+
+### Changed
+
+- Borderless fullscreen now keeps the window **always on top** (above the taskbar and other windows), like a
+  game's borderless fullscreen mode. Leaving fullscreen restores the previous topmost state.
 ## 1.7.1 — 2026-12-07
 
 ### Changed
